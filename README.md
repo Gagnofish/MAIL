@@ -2,7 +2,7 @@
 
 在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-**下载 1.7**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/SHA256SUMS.txt)
+**下载 1.8**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.8.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.8.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.8.0/SHA256SUMS.txt)
 
 ![MAIL 浅色模式，左侧是收件箱，右侧显示带有雪山、帆船插画的图文邮件](docs/screenshots/inbox.png)
 
@@ -14,7 +14,7 @@
 
 ## 安装
 
-**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已有 1.6 的用户可以直接在 MAIL 内[更新](#更新)。
+**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.8.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.8.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已有 1.6 或 1.7 收藏夹版的用户可以直接在 MAIL 内[更新](#更新)。
 
 1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
 2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
@@ -71,7 +71,10 @@ MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。�
 
 - 点“写邮件”输入收件人、主题、正文。多个地址用逗号分隔。可展开抄送和密送、添加附件。仅在点击“发送”后发信。请核对收件人，尤其是回复、回复全部或转发时。转发包含列出的附件，可逐个移除。
 - 可以手动“存为新草稿”。从草稿打开“用作新邮件”会保留原草稿。没有后台自动保存。发信使用登录的主要邮箱地址。发送成功后尝试在服务器的“已发送”中保留一份副本。若提示发送结果不确定，先检查“已发送”，避免重复投递。
-- 附件每次最多发送 10 个，合计 10 MiB。点击附件才会下载到本机，单个上限 10 MiB。不要打开来源不明的文件。按整封读取时最多读取前 16 MiB，纯文本显示约 135 KB。过大的邮件可能只显示部分正文，缺少附件和转发选项。
+- **发送附件**　1.8 取消了原来的 10 MiB 和 10 个附件限制。按 [Apple 公布的限制](https://support.apple.com/zh-cn/102198)，普通邮件整封上限为 20 MB。文件编码后会变大，正文较短时通常可以附上合计约 14 MB 的文件。发送和保存草稿前会核对整封邮件的实际编码大小。若发件服务器声明了更低的上限，发送时也会检查。超限时可移除部分文件，已写的内容会保留。
+- **下载附件**　点击文件名即可下载，无单个 10 MiB 的限制。下载、准备发送和读取转发附件时会显示进度。传输中断时请重新点击，MAIL 收齐文件后才交给浏览器保存。不要打开来源不明的文件。
+- 普通附件通过 iCloud 的 IMAP 和 SMTP 收发，不需另行登录网页或上传到第三方网盘。Apple 的“邮包”（Mail Drop，最高 5 GB）需要另外的服务，MAIL 不支持用它发信。
+- 遇到无法分段读取的邮件，最多读取前 20 MiB。纯文本显示约 135 KB。特别大或结构复杂的邮件可能只显示部分正文，缺少附件和转发选项。
 
 ## 打开速度与隐私
 

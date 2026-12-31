@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"slices"
 	"time"
 
@@ -216,8 +217,22 @@ func (m *mailbox) fetchBodies(ids imap.UIDSet, limit int64) *imapclient.FetchCom
 
 func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	b := m.cache.find(q.UID)
-	if q.Op == "download" && q.Part > sectionOffset {
-		return m.downloadSection(q, b)
+	if q.Op == "download" {
+		if q.Ticket != "" {
+			return m.continueDownload(q)
+		}
+		if q.Offset != 0 {
+			return fail("attachment"), nil
+		}
+		m.stopDownload()
+		if q.Part > sectionOffset {
+			return m.downloadSection(q, b)
+		}
+		// A previous full read may be followed by a selective read of
+		// this message. Never return an omitted placeholder as a file.
+		if b != nil && len(b.parts) > 0 {
+			b = nil
+		}
 	}
 	clipped := false
 	if b == nil {
@@ -247,6 +262,15 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 			m.cache.remember(*b)
 			b = &m.cache.entries[0]
 		}
+	}
+	if q.Op == "download" {
+		if clipped {
+			return fail("incomplete"), nil
+		}
+		raw := bytes.NewReader(b.raw)
+		return m.openDownload(q, raw, q.Part, func() int {
+			return int((raw.Size() - int64(raw.Len())) * 100 / max(1, raw.Size()))
+		})
 	}
 	var r response
 	if q.Op == "read" && !clipped {

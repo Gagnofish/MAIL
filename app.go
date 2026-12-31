@@ -12,6 +12,8 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	Chunked     bool      `json:"chunked,omitempty"`
+	Block       []byte    `json:"block,omitempty"`
 	Background  bool      `json:"background,omitempty"`
 	Call        uint64    `json:"call,omitempty"`
 	Receipt     uint64    `json:"receipt,omitempty"`
@@ -33,6 +35,8 @@ type request struct {
 }
 
 type response struct {
+	Next       string `json:"next,omitempty"`
+	Progress   int    `json:"progress,omitempty"`
 	updateWork func(context.Context) *updateStatus
 	Update     *updateStatus `json:"update,omitempty"`
 
@@ -90,6 +94,7 @@ type inbox interface {
 }
 
 type app struct {
+	upload  *uploadBuffer
 	updates *updater
 	cache   *imageCache
 	sync.Mutex
@@ -112,6 +117,7 @@ var (
 )
 
 func (a *app) disconnect() {
+	a.dropUpload()
 	if a.box != nil {
 		a.box.close()
 	}
@@ -203,7 +209,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.Filter != "" && q.Filter != "unread" && q.Filter != "starred" {
 			return fail("input")
 		}
-	case "state", "receipt":
+	case "state", "receipt", "upload", "discardUpload":
 	default:
 		return fail("input")
 	}
@@ -226,7 +232,25 @@ func (a *app) handle(ctx context.Context, q request) response {
 		return fail("auth")
 	}
 
-	if q.Op == "send" || q.Op == "draft" {
+	switch q.Op {
+	case "upload":
+		a.account, a.version = c.email, c.version
+		return a.acceptBlock(q)
+	case "discardUpload":
+		if a.upload != nil && a.upload.ticket == q.Ticket {
+			a.dropUpload()
+		}
+		return response{}
+	case "send", "draft":
+		if q.Ticket != "" {
+			if a.upload == nil || a.upload.ticket != q.Ticket {
+				return fail("attachment")
+			}
+			defer a.dropUpload()
+			if !a.bindUpload(q) {
+				return fail("attachment")
+			}
+		}
 		return a.submit(ctx, c, q)
 	}
 	if q.Op == "hint" {

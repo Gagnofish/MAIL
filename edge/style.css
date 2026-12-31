@@ -99,7 +99,8 @@ dialog p,dialog select{margin-top:15px}
 #expand{font-size:13px;color:var(--accent)}
 #text{resize:vertical;display:block;margin-top:13px;min-height:130px;height:33vh;border-color:transparent;line-height:1.7;font-size:15px}
 #attach{margin-right:auto}
-#downloads,#uploads{display:flex;flex-wrap:wrap;gap:5px}
+#downloads,#uploads{display:flex;flex-wrap:wrap;gap:5px;max-height:19vh;overflow-y:auto}
+#downloads button:disabled{opacity:1;font-variant-numeric:tabular-nums;cursor:progress}
 #downloads:not(:empty),#uploads:not(:empty){margin-top:14px}
 #downloads button,#uploads button{display:block;font-size:13px;max-width:95%;background-color:var(--hover);color:var(--accent)}
 #toast{position:fixed;bottom:34px;max-width:min(90vw,480px);padding:12px 20px;left:50%;transform:translateX(-50%);border-color:var(--border)}

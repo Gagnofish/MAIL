@@ -31,7 +31,12 @@ const (
 // Native messaging is used only for the optional Edge extension.
 // The browser launches this process with private pipes. No listener is needed.
 func native(a *app, in io.Reader, out io.Writer) {
-	defer a.disconnect()
+	// The upload expiry timer may run even after the reader reaches EOF.
+	defer func() {
+		a.Lock()
+		defer a.Unlock()
+		a.disconnect()
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	var writers sync.WaitGroup
 	defer writers.Wait()

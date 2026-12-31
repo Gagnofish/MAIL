@@ -71,7 +71,11 @@ const messages = {
   unseen:"已打开邮件，但 iCloud 未确认已读状态。可以在更多操作中重试。",
   vault:"无法读写 Windows 凭据管理器，请检查系统服务和账户权限。",
   missing:"邮件可能已移动，或收件箱已更改。请刷新后再试。",
-  large:"内容过大。附件最多 10 个，合计不超过 10 MB。",
+  large:"内容过大，无法一次处理。请缩短正文或检查 MAIL 是否已更新。",
+  mailSize:"整封邮件编码后超过 iCloud 的 20 MB 上限。请移除部分附件、缩短正文或分开发送。",
+  serverSize:"邮件超过服务器允许的大小，请减小附件后重试。",
+  attachment:"附件传输中断。请重试或重新选择文件。",
+  incomplete:"邮件未完整读取，无法下载该附件。",
   recipient:"请检查收件人地址，多个地址用逗号分隔。",
   smtp:"连接发件服务器失败，请检查网络和 587 端口。",
   tls:"未能建立加密连接，已停止发信。",
@@ -757,15 +761,18 @@ async function read(m, button) {
       b.onclick = async () => {
         b.disabled = true;
         try {
-          const file = await fetchFile(key,f.part);
-          const url = URL.createObjectURL(new Blob([decode(file.data || "")], {type:"application/octet-stream"}));
+          b.textContent = "等待下载　"+f.name;
+          const file = await fetchFile(key,f.part,p=>{
+            b.textContent = "↓ "+p+"%　"+f.name;
+          });
+          const url = URL.createObjectURL(file);
           const link = document.createElement("a");
           link.download = file.name;
           link.href = url;
           link.click();
           setTimeout(() => URL.revokeObjectURL(url),30000);
-        } catch (e) {toast(e.message);}
-        finally {b.disabled = false;}
+        } catch (e) {toast(e.message==="offline" ? messages.attachment : e.message);}
+        finally {b.disabled = false; b.textContent = "↓ " + f.name;}
       };
       $("downloads").append(b);
     }
@@ -820,10 +827,34 @@ function decode(str) {
   for (let i=0; i<data.length; i++) bytes[i]=data.charCodeAt(i);
   return bytes;
 }
-async function fetchFile(key,part) {
-  const r = await api("download",{...key,part});
-  if (!r.file) throw new Error(describe(r.error));
-  return r.file;
+// Keep one ordered IMAP decoder per window. A ticket only advances when
+// the previous chunk reached this page. Never save a partial file.
+let downloadQueue = Promise.resolve();
+function fetchFile(key,part,onProgress,budget = Infinity) {
+  const run = async () => {
+    let offset = 0, ticket = "", name;
+    const chunks = [];
+    do {
+      if (email !== key.email) throw new Error(messages.changed);
+      const r = await api("download",{...key,part,chunked:true,offset,ticket});
+      if (r.error || !r.file) throw new Error(describe(r.error));
+      const data = decode(r.file.data || "");
+      if ((ticket && (name!==r.file.name || (r.next && ticket!==r.next))) || (r.next && !data.length)) {
+        throw new Error(messages.attachment);
+      }
+      name = r.file.name;
+      offset += data.length;
+      if (offset>budget) throw new Error(messages.mailSize);
+      chunks.push(new Blob([data]));
+      ticket = r.next || "";
+      onProgress(ticket ? Math.min(99,r.progress || 0) : 100);
+    } while (ticket);
+    if (email !== key.email) throw new Error(messages.changed);
+    return new File(chunks,name,{type:"application/octet-stream"});
+  };
+  const result = downloadQueue.then(run);
+  downloadQueue = result.then(()=>{},()=>{});
+  return result;
 }
 function others() {
   const d = active.d;
@@ -849,7 +880,7 @@ function showFiles() {
   $("uploads").replaceChildren(...files.map((f,i)=>{
     const b = element("button",f.name+"　×");
     b.title = "移除 " + f.name;
-    b.onclick = () => {files.splice(i,1); dirty = true; showFiles();};
+    b.onclick = () => {files.splice(i,1); dirty = true; showFiles(); writeStatus(tooLarge()?messages.mailSize:"");};
     return b;
   }));
 }
@@ -895,11 +926,10 @@ $("attach").onclick = () => $("upload").click();
 $("upload").onchange = () => {
   const added = [...$("upload").files];
   $("upload").value = "";
-  if (added.length+files.length>10 || added.concat(files).reduce((n,f)=>n+(f.size||0),0)>10485760) return writeStatus(messages.large);
-  files.push(...added);
+  files = files.concat(added);
   dirty = true;
   showFiles();
-  writeStatus("");
+  writeStatus(tooLarge()?messages.mailSize:"");
 };
 $("write").oninput = () => {dirty=true;};
 $("write").oncancel = e => { e.preventDefault(); $("close").click(); };
@@ -911,45 +941,71 @@ $("close").onclick = () => {
 window.addEventListener("beforeunload", e => {
   if (dirty || sending) {e.preventDefault(); e.returnValue="";}
 });
-async function encodeFile(f) {
-  if (f.key) return fetchFile(f.key,f.part);
-  const data = await new Promise((resolve,reject)=>{
+// Apple limits the entire encoded message. This is just a lower bound,
+// excluding MIME headers and line wrapping. The host checks the final bytes.
+const messageLimit = 20000000;
+const blockSize = 384*1024;
+const encodedBytes = size => 4*Math.ceil(size/3);
+function tooLarge() {
+  return files.reduce((total,f)=>total+encodedBytes(f.size||0),0)>messageLimit;
+}
+function readBlock(blob) {
+  return new Promise((resolve,reject)=>{
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(",")[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(f);
+    reader.onerror = () => reject(new Error(messages.attachment));
+    reader.readAsDataURL(blob);
   });
-  return {name:f.name,data};
+}
+async function collectFiles(compose) {
+  const parts = [];
+  let remaining = messageLimit;
+  for (const entry of files) {
+    const f = entry.key ? await fetchFile(entry.key,entry.part,p=>{
+      writeStatus("正在读取转发附件　"+p+"%",true);
+    },Math.floor(remaining/4)*3) : entry;
+    remaining -= encodedBytes(f.size);
+    if (remaining<0) throw new Error(messages.mailSize);
+    parts.push(f);
+    compose.files.push({name:f.name,size:f.size});
+  }
+  return new Blob(parts);
 }
 async function submit(draft) {
   if (sending) return;
+  if (tooLarge()) return writeStatus(messages.mailSize);
   if (!draft && ![$("to"),$("cc"),$("bcc")].some(el=>el.value.trim())) return writeStatus(messages.recipient);
   if (!draft && !$("title").value.trim() && !window.confirm("确定发送无主题邮件？")) return;
   sending = true;
+  const sender = email;
   const controls = $("write").querySelectorAll("button,input,textarea");
   controls.forEach(b=>b.disabled=true);
-  writeStatus(draft?"正在保存…":"正在发送…",true);
-  let submitted=false;
+  let submitted=false, ticket="";
   try {
     const compose = {to:$("to").value,cc:$("cc").value,bcc:$("bcc").value,subject:$("title").value,body:$("text").value,replyID,files:[]};
-    if (files.length>10) return writeStatus(messages.large);
-    let size=0;
-    for (const f of files) {
-      const file = await encodeFile(f);
-      size += (file.data || "").length;
-      if (size>13981040) return writeStatus(messages.large);
-      compose.files.push(file);
+    const payload = await collectFiles(compose);
+    for (let offset=0; offset<payload.size; offset+=blockSize) {
+      writeStatus("正在准备附件　"+Math.floor(100*offset/payload.size)+"%",true);
+      const block = await readBlock(payload.slice(offset,offset+blockSize));
+      const ack = await api("upload",{email:sender,ticket,offset,block});
+      if (ack.error) return writeStatus(describe(ack.error));
+      if (!ack.next || (ticket && ticket!==ack.next)) throw new Error(messages.attachment);
+      ticket = ack.next;
     }
+    writeStatus(draft?"正在保存…":"正在发送…",true);
+    if (email!==sender) throw new Error(messages.changed);
     submitted=true;
-    const r = await api(draft?"draft":"send",{email,compose});
+    const r = await api(draft?"draft":"send",{email:sender,compose,ticket});
     if (r.error) return writeStatus(describe(r.error));
     $("write").close();
     resetWrite();
     toast(draft?"已保存为新草稿":r.warning?"邮件已发出，未能确认“已发送”中的副本。请勿重复发送。":"邮件已发出");
     if (role()===(draft?"drafts":"sent")) {offset=0;load();}
   } catch (e) {
-    writeStatus(submitted ? (draft?messages.draft:messages.uncertain) : "附件读取失败，请检查大小或重新选择。");
+    const reason = Object.values(messages).includes(e.message) ? e.message : messages.attachment;
+    writeStatus(submitted ? (draft?messages.draft:messages.uncertain) : reason);
   } finally {
+    if (!submitted && ticket) api("discardUpload",{email:sender,ticket}).catch(()=>{});
     sending=false;
     controls.forEach(b=>b.disabled=false);
   }

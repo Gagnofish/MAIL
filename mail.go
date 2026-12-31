@@ -20,11 +20,12 @@ import (
 const (
 	mailHost         = "imap.mail.me.com"
 	pageSize  uint32 = 30
-	rawLimit         = 16 << 20
+	rawLimit         = 20 << 20
 	textLimit        = 135000
 )
 
 type mailbox struct {
+	download         *downloadStream
 	c                *imapclient.Client
 	conn             net.Conn
 	folders          []folder
@@ -33,7 +34,12 @@ type mailbox struct {
 	acknowledgements []*imapTask
 }
 
-func (m *mailbox) close() { m.c.Close(); m.finish(); m.cache = readingCache{} }
+func (m *mailbox) close() {
+	m.c.Close()
+	m.finish()
+	m.stopDownload()
+	m.cache = readingCache{}
+}
 
 func connect(ctx context.Context, cred credential) (inbox, error) {
 	dial := tls.Dialer{
@@ -80,6 +86,9 @@ func login(conn net.Conn, user, password string) (*mailbox, error) {
 }
 
 func (m *mailbox) query(q request) (response, error) {
+	if m.download != nil && time.Now().After(m.download.expires) {
+		m.stopDownload()
+	}
 	// Cached opens do not have to queue behind a previous Seen response.
 	// Never pipeline unrelated FETCH/SELECT commands through the same set.
 	if q.Folder == "" {

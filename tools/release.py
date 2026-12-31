@@ -95,12 +95,16 @@ def main(tag):
         return  # Historical draft uploads keep their existing release notes.
     (out / "RELEASE.md").write_text(
         "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
+        "**附件收发**　取消原来的 10 MiB 和 10 个附件限制。下载、转发和准备发送时可看到进度。\n\n"
+        "普通邮件按[苹果的 20 MB 整封上限](https://support.apple.com/zh-cn/102198)检查。"
+        "正文较短时，通常能附上合计约 14 MB 的文件。超限时可移除部分附件再发送。"
+        "直接在 MAIL 中完成，无需跳转或重新登录。本版不支持 5 GB 的 Mail Drop。\n\n"
         f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"
         f" · [MAIL-arm64.exe（ARM64）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL-arm64.exe)\n\n"
         "1. 双击下载的程序。首次设置会将扩展目录复制到剪贴板，并打开 Edge 扩展页。\n"
         "2. 开启“开发人员模式”，点击“加载解压缩的扩展”。在“文件夹”框按 Ctrl+V，点“选择文件夹”。\n"
         "3. MAIL 打开后按 Ctrl+D 收藏。以后直接点收藏即可，无需开机自启。\n\n"
-        "**已在使用 1.6**　可以在 MAIL 右上角点“更新”，或等待自动更新。无需重新加载扩展、登录或收藏。"
+        "**已在使用 1.6 或 1.7 收藏夹版**　可以在 MAIL 右上角点“更新”，或等待自动更新。无需重新加载扩展、登录或收藏。"
         "如果使用 1.5，请关闭 MAIL 标签页，双击新版程序，再在扩展页点一次“重新加载”。\n\n"
         "ZIP 文件供自动更新和源码查阅。程序未经商业代码签名，请核对 SHA256SUMS.txt。\n\n"
         f"[安装步骤与隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md)\n")

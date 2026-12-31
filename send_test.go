@@ -49,7 +49,7 @@ func TestSMTP(t *testing.T) {
 	defer fixture.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(fixture.Certificate())
-	for _, tc := range []struct{ mode, code string }{{"noTLS", "tls"}, {"wrongHost", "tls"}, {"ok", ""}, {"lostAck", "uncertain"}} {
+	for _, tc := range []struct{ mode, code string }{{"noTLS", "tls"}, {"wrongHost", "tls"}, {"ok", ""}, {"smallSize", "serverSize"}, {"lostAck", "uncertain"}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
@@ -105,6 +105,13 @@ func TestSMTP(t *testing.T) {
 				}
 				r = bufio.NewReader(conn)
 				if !receive("EHLO ") {
+					return
+				}
+				if tc.mode == "smallSize" {
+					fmt.Fprint(conn, "250-local\r\n250-SIZE 110\r\n250 AUTH PLAIN\r\n")
+					if s, _ := r.ReadString('\n'); s != "" {
+						t.Error("sent despite small SIZE")
+					}
 					return
 				}
 				fmt.Fprint(conn, "250-local\r\n250 AUTH PLAIN\r\n")

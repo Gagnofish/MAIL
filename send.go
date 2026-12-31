@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -44,7 +45,7 @@ func validAddress(s string) bool {
 
 func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 	var msg letter
-	if len(d.Files) > 10 || len(d.Body) > 500000 || len(d.Subject) > 800 {
+	if len(d.Body) > 500000 || len(d.Subject) > 800 {
 		return msg, "large"
 	}
 	if strings.IndexFunc(d.Subject, unicode.IsControl) >= 0 || !address.MatchString(from) {
@@ -106,11 +107,12 @@ func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 	if _, err := io.WriteString(part, d.Body); err != nil || part.Close() != nil {
 		return msg, "input"
 	}
-	size := 0
 	for _, f := range d.Files {
-		size += len(f.Data)
-		if size > maxFiles {
-			return msg, "large"
+		if f.Size != 0 && f.Size != int64(len(f.Data)) {
+			return msg, "attachment"
+		}
+		if b.Len()+4*((len(f.Data)+2)/3) > messageLimit {
+			return msg, "mailSize"
 		}
 		var a mail.AttachmentHeader
 		a.SetContentType("application/octet-stream", nil)
@@ -125,6 +127,11 @@ func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 	}
 	if w.Close() != nil {
 		return msg, "input"
+	}
+	// The writer has now emitted all encoded text, attachment headers,
+	// Base64 line breaks, and the closing multipart boundary.
+	if b.Len() > messageLimit {
+		return msg, "mailSize"
 	}
 	msg.raw = b.Bytes()
 	return msg, ""
@@ -154,11 +161,16 @@ func smtpTransaction(conn net.Conn, config *tls.Config, c credential, msg letter
 	if ok, _ := client.Extension("STARTTLS"); !ok || client.StartTLS(config) != nil {
 		return "tls"
 	}
+	if ok, value := client.Extension("SIZE"); ok {
+		if limit, err := strconv.ParseUint(strings.TrimSpace(value), 10, 64); err == nil && limit > 0 && uint64(len(msg.raw)) > limit {
+			return "serverSize"
+		}
+	}
 	if client.Auth(smtp.PlainAuth("", c.email, c.password, smtpHost)) != nil {
 		return "smtpAuth"
 	}
-	if client.Mail(c.email) != nil {
-		return "rejected"
+	if err := client.Mail(c.email); err != nil {
+		return smtpRejection(err)
 	}
 	for _, addr := range msg.rcpt {
 		if client.Rcpt(addr) != nil {
@@ -167,7 +179,7 @@ func smtpTransaction(conn net.Conn, config *tls.Config, c credential, msg letter
 	}
 	w, err := client.Data()
 	if err != nil {
-		return "rejected"
+		return smtpRejection(err)
 	}
 	if _, err = w.Write(msg.raw); err != nil {
 		return "smtp"
@@ -175,12 +187,20 @@ func smtpTransaction(conn net.Conn, config *tls.Config, c credential, msg letter
 	if err = w.Close(); err != nil {
 		var status *textproto.Error
 		if errors.As(err, &status) {
-			return "rejected"
+			return smtpRejection(err)
 		}
 		return "uncertain"
 	}
 	client.Quit()
 	return ""
+}
+
+func smtpRejection(err error) string {
+	var status *textproto.Error
+	if errors.As(err, &status) && (strings.HasPrefix(status.Msg, "5.3.4") || strings.HasPrefix(status.Msg, "5.2.3")) {
+		return "serverSize"
+	}
+	return "rejected"
 }
 
 func (a *app) submit(ctx context.Context, c credential, q request) response {

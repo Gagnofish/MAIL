@@ -11,9 +11,10 @@ import (
 	"github.com/emersion/go-message/mail"
 )
 
-const maxFiles = 10 << 20
+const maxInlineImages = 10 << 20
 
 type file struct {
+	Size     int64 `json:"size,omitempty"`
 	embedded *picture
 	Name     string `json:"name"`
 	Part     int    `json:"part,omitempty"`
@@ -71,21 +72,27 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 	imageBytes := 0
 	var inline []*picture
 	clip := incomplete
-	for i := 1; i <= 150; i++ {
+	for i := 1; ; i++ {
 		part, err := r.NextPart()
 		if part == nil {
 			break
 		}
-		if q.Op != "download" && err == nil && imageBytes < maxFiles {
+		// Keep raw MIME part numbers separate from server section IDs.
+		// Never silently forward a message with a truncated attachment list.
+		if i > sectionOffset {
+			clip = true
+			break
+		}
+		if q.Op != "download" && err == nil && imageBytes < maxInlineImages {
 			id, loc := part.Header.Get("Content-ID"), part.Header.Get("Content-Location")
 			ct := strings.ToLower(part.Header.Get("Content-Type"))
 			_, inBody := part.Header.(*mail.InlineHeader)
 			inBody = inBody || part.Header.Get("Content-Disposition") == ""
 			if (inBody || id != "" || loc != "") && (strings.HasPrefix(ct, "image/") || ((id != "" || loc != "") && strings.HasPrefix(ct, "application/octet-stream"))) {
-				data, readErr := io.ReadAll(io.LimitReader(part.Body, int64(maxFiles-imageBytes+1)))
+				data, readErr := io.ReadAll(io.LimitReader(part.Body, int64(maxInlineImages-imageBytes+1)))
 				imageBytes += len(data)
 				typ := pictureType(data)
-				if readErr == nil && typ != "" && imageBytes <= maxFiles {
+				if readErr == nil && typ != "" && imageBytes <= maxInlineImages {
 					p := &picture{Type: typ, Data: data}
 					if inBody {
 						inline = append(inline, p)
@@ -130,11 +137,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 				f.embedded = parts[partID(h.Get("Content-Location"))]
 			}
 			if q.Op == "download" && q.Part == i {
-				f.Data, err = io.ReadAll(io.LimitReader(part.Body, maxFiles+1))
-				if err != nil || len(f.Data) > maxFiles {
-					return fail("large")
-				}
-				return response{File: &f}
+				return legacyDownload(f, part.Body)
 			}
 			d.Files = append(d.Files, f)
 		}

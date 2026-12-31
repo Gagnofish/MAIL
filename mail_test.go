@@ -60,7 +60,7 @@ func TestIMAPReadAndSync(t *testing.T) {
 					t.Errorf("bad search %q", cmd)
 				}
 				fmt.Fprint(srv, "* SEARCH 77\r\n")
-			case strings.HasPrefix(cmd, "UID FETCH 77 ") && strings.Contains(cmd, "BODY.PEEK[]<0.16777216>"):
+			case strings.HasPrefix(cmd, "UID FETCH 77 ") && strings.Contains(cmd, fmt.Sprintf("BODY.PEEK[]<0.%d>", rawLimit)):
 				raw := "Content-Type: text/plain\r\n\r\nlocal mail"
 				fmt.Fprintf(srv, "* 31 FETCH (UID 77 RFC822.SIZE %d BODY[]<0> {%d}\r\n%s)\r\n", len(raw), len(raw), raw)
 			case strings.HasPrefix(cmd, "FETCH 2:31 ") || strings.HasPrefix(cmd, "UID FETCH 77 "):
