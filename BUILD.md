@@ -35,3 +35,5 @@ GitHub 发布包使用上方命令构建，不附带 PublicImages.json。要复�
 GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，检查压缩包并计算 SHA-256。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
 可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.5.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+
+如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。
