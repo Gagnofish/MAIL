@@ -200,3 +200,43 @@ func TestImageRedirectPolicy(t *testing.T) {
 		t.Fatal("failure misclassified")
 	}
 }
+
+func TestPicturesCancelOnlyCurrentTicket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	view, stop := context.WithCancel(context.Background())
+	c := credential{testAddress, dummy, 1}
+	a := &app{vault: &testVault{c: c}, account: c.email, version: 1,
+		images: &imageQueue{ctx: view, cancel: stop, folder: "INBOX", uid: 5, validity: 9, ticket: "new", sources: []source{{"pic", "https://test.example.org/inside"}}}}
+	defer a.disconnect()
+	q := request{Op: "pictures", UID: 5, Validity: 9, Email: testAddress, Ticket: "new", Keys: []string{"pic"}}
+	r := a.handle(ctx, q)
+	start, done := make(chan struct{}), make(chan struct{})
+	client := &http.Client{Transport: fixtureTransport(func(req *http.Request) (*http.Response, error) {
+		close(start)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	})}
+	go func() { r.loadBatch(ctx, client); close(done) }()
+	select {
+	case <-start:
+	case <-ctx.Done():
+		t.Fatal("no image fetch")
+	}
+	q.Op = "cancelPictures"
+	q.Ticket = "previous"
+	a.handle(ctx, q)
+	if view.Err() != nil {
+		t.Fatal("old view canceled new images")
+	}
+	q.Ticket = "new"
+	a.handle(ctx, q)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("old fetch left running")
+	}
+	if r.Error != "cancel" || len(r.Images) != 0 || len(r.Failures) != 0 || a.images != nil {
+		t.Fatal("stale picture response")
+	}
+}

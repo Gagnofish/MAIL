@@ -67,6 +67,7 @@ header .brand{margin-right:16px}
 .unread .fromName{font-weight:600}
 .message.active,.message.active:hover{background:var(--selected)}
 .message svg{color:var(--accent);fill:var(--accent);width:12px;height:12px;flex-shrink:0}
+.message .paperclip{width:15px;height:15px;fill:none;color:var(--muted)}
 .message time{font-size:12px;margin-left:auto;color:var(--muted);flex-shrink:0}
 .titleLine{font-size:13px;margin-top:5px;color:var(--muted)}
 .notice{text-align:center;padding:32px 15px;color:var(--muted);line-height:1.8}
@@ -103,6 +104,13 @@ dialog p,dialog select{margin-top:15px}
 #downloads button:disabled{opacity:1;font-variant-numeric:tabular-nums;cursor:progress}
 #downloads:not(:empty),#uploads:not(:empty){margin-top:14px}
 #downloads button,#uploads button{display:block;font-size:13px;max-width:95%;background-color:var(--hover);color:var(--accent)}
+#uploads button{display:inline-flex;min-height:30px;gap:8px}
+#uploads .fileName{overflow:hidden;text-overflow:ellipsis;min-width:0}
+#uploads .bytes,#fileSize{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+#fileSize{margin-top:7px;line-height:1.6}
+#fileSize.over{color:var(--error);font-size:13px}
+#write.dropping{outline:2px dashed var(--accent);outline-offset:-6px}
+#write.dropping #attach{background:var(--selected);color:var(--accent)}
 #toast{position:fixed;bottom:34px;max-width:min(90vw,480px);padding:12px 20px;left:50%;transform:translateX(-50%);border-color:var(--border)}
 @media(max-width:800px){
   #inbox{padding:0 9px 9px}

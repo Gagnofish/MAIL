@@ -134,3 +134,66 @@ func TestReadingCacheLimits(t *testing.T) {
 		t.Fatal("expired body reused")
 	}
 }
+
+// The second result and final FETCH confirmation are withheld until
+// the first open returns. A cache hit must not need either response.
+func TestOpenBeforePrefetchCompletes(t *testing.T) {
+	c, s := net.Pipe()
+	s.SetDeadline(time.Now().Add(5 * time.Second))
+	release := make(chan struct{})
+	done := make(chan struct{})
+	raw := "Content-Type: text/plain\r\n\r\nfirst"
+	go func() {
+		defer close(done)
+		defer s.Close()
+		fmt.Fprint(s, "* OK [CAPABILITY IMAP4rev1] hello\r\n")
+		rd := bufio.NewReader(s)
+		for {
+			line, err := rd.ReadString('\n')
+			if err != nil {
+				return
+			}
+			tag, cmd, _ := strings.Cut(strings.TrimSpace(line), " ")
+			switch {
+			case strings.HasPrefix(cmd, "LOGIN "):
+				fmt.Fprintf(s, "%s OK [CAPABILITY IMAP4rev1] logged in\r\n", tag)
+				continue
+			case strings.HasPrefix(cmd, "SELECT "):
+				fmt.Fprint(s, "* 2 EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 12] valid\r\n")
+			case strings.HasPrefix(cmd, "UID FETCH 1:2 "):
+				fmt.Fprintf(s, "* 1 FETCH (UID 1 RFC822.SIZE %d FLAGS () BODY[]<0> {%d}\r\n%s)\r\n", len(raw), len(raw), raw)
+				select {
+				case <-release:
+				case <-time.After(2 * time.Second):
+					t.Error("click waited for unrelated mail")
+					return
+				}
+				fmt.Fprintf(s, "* 2 FETCH (UID 2 RFC822.SIZE %d FLAGS () BODY[]<0> {%d}\r\n%s)\r\n", len(raw), len(raw), raw)
+			case strings.HasPrefix(cmd, "UID STORE 1 +FLAGS.SILENT (\\Seen)"):
+			default:
+				t.Error("unexpected operation", cmd)
+				return
+			}
+			fmt.Fprintf(s, "%s OK done\r\n", tag)
+		}
+	}()
+	defer func() { c.Close(); <-done }()
+	m, err := login(c, "local", dummy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.close()
+	if _, err := m.selectFolder("INBOX", true); err != nil {
+		t.Fatal(err)
+	}
+	m.warm([]summary{{UID: 1, size: int64(len(raw))}, {UID: 2, size: int64(len(raw))}})
+	r, err := m.query(request{Op: "read", UID: 1, Validity: 12})
+	close(release)
+	if err != nil || r.Body != "first" || r.syncSeen == nil {
+		t.Fatal("not opened", err, r.Error)
+	}
+	m.finish()
+	if r.syncSeen.err != nil || !m.cache.find(1).seen || m.cache.find(2).seen {
+		t.Fatal("incorrect Seen flags")
+	}
+}

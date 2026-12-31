@@ -41,6 +41,7 @@ type readingCache struct {
 	readOnly bool
 	entries  []cachedLetter
 	sizes    map[uint32]int64
+	plans    map[uint32][]sectionPart
 }
 
 func (c *readingCache) remember(b cachedLetter) {
@@ -48,8 +49,12 @@ func (c *readingCache) remember(b cachedLetter) {
 		return
 	}
 	now := time.Now()
-	b.until = now.Add(keepFor)
-	if len(b.raw) <= maxPrepared {
+	if b.until.IsZero() {
+		b.until = now.Add(keepFor)
+	} else if !now.Before(b.until) {
+		return
+	}
+	if b.ready == nil && len(b.raw) <= maxPrepared {
 		b.ready = &preparedLetter{}
 	}
 	size := len(b.raw)
@@ -112,9 +117,32 @@ func (m *mailbox) background(fn func() error) *imapTask {
 	return task
 }
 
+// Only the mailbox owner merges results. The collector never mutates the
+// live cache, so even a slow final FETCH cannot hold an earlier hit hostage.
+func (m *mailbox) readyToRead(uid uint32) bool {
+	if m.cache.find(uid) != nil {
+		return true
+	}
+	if m.warmed != nil {
+		for b := range m.warmed {
+			m.cache.remember(b)
+			if b.uid == uid {
+				return m.cache.find(uid) != nil
+			}
+		}
+	}
+	return false
+}
+
 func (m *mailbox) finish() {
 	if m.pending != nil {
 		<-m.pending.done
+		if m.warmed != nil {
+			for b := range m.warmed {
+				m.cache.remember(b)
+			}
+			m.warmed = nil
+		}
 		m.pending = nil
 	}
 	for _, task := range m.acknowledgements {
@@ -186,27 +214,39 @@ func (m *mailbox) warmBodies(rows []summary, limit int64) {
 		return
 	}
 	cmd := m.fetchBodies(imap.UIDSetNum(ids...), limit)
+	// One slot per requested UID. The collector must always be able to
+	// drain the socket, even when the user closes or changes folders.
+	results := make(chan cachedLetter, len(ids))
+	m.warmed = results
 	m.pending = m.background(func() error {
-		items, err := cmd.Collect()
-		if err != nil {
-			return err
-		}
-		for _, item := range items {
-			if !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
+		defer close(results)
+		defer cmd.Close()
+		seen := make(map[imap.UID]bool)
+		var recent []cachedLetter
+		for message := cmd.Next(); message != nil; message = cmd.Next() {
+			item, err := message.Collect()
+			if err != nil {
+				return err
+			}
+			if seen[item.UID] || !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
 				continue
 			}
 			data := item.BodySection[0].Bytes
-			if item.RFC822Size != int64(len(data)) || int64(len(data)) > limit {
+			if len(data) == 0 || item.RFC822Size != int64(len(data)) || int64(len(data)) > limit {
 				continue
 			}
-			m.cache.remember(cachedLetter{uid: uint32(item.UID), raw: data, seen: slices.Contains(item.Flags, imap.FlagSeen)})
+			seen[item.UID] = true
+			b := cachedLetter{uid: uint32(item.UID), raw: data, seen: slices.Contains(item.Flags, imap.FlagSeen),
+				ready: &preparedLetter{}, until: time.Now().Add(keepFor)}
+			results <- b
+			recent = append(recent, b)
 		}
-		order := make([]uint32, len(ids))
-		for i, id := range ids {
-			order[i] = uint32(id)
-		}
-		m.prepareRecent(order)
-		return nil
+		// Servers commonly deliver ascending UIDs. Decode in list order.
+		slices.SortFunc(recent, func(a, b cachedLetter) int {
+			return slices.Index(ids, imap.UID(a.uid)) - slices.Index(ids, imap.UID(b.uid))
+		})
+		prepareRecent(recent)
+		return cmd.Close()
 	})
 }
 
@@ -302,8 +342,20 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 		r.Warning = "unseen"
 		return r, nil
 	}
-	cmd := m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil)
-	r.syncSeen = m.background(cmd.Close)
+	// A cached body can be displayed before the outstanding FETCH ends.
+	// Serialize the flag write after that reply, without blocking the UI.
+	pending := m.pending
+	setSeen := func() *imapclient.FetchCommand {
+		return m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil)
+	}
+	if pending != nil {
+		r.syncSeen = m.background(func() error {
+			<-pending.done
+			return setSeen().Close()
+		})
+	} else {
+		r.syncSeen = m.background(setSeen().Close)
+	}
 	b.claim = r.syncSeen
 	m.acknowledgements = append(m.acknowledgements, r.syncSeen)
 	return r, nil

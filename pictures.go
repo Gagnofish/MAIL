@@ -20,10 +20,19 @@ import (
 // The queue belongs to one authenticated message. Claim a small batch while
 // holding the app lock, then perform network I/O outside it.
 type imageQueue struct {
+	ctx           context.Context
+	cancel        context.CancelFunc
 	folder        string
 	uid, validity uint32
 	ticket        string
 	sources       []source
+}
+
+func (a *app) stopPictures() {
+	if a.images != nil && a.images.cancel != nil {
+		a.images.cancel()
+	}
+	a.images = nil
 }
 
 func (q *imageQueue) matches(r request) bool {
@@ -241,6 +250,16 @@ func fetchImage(ctx context.Context, client *http.Client, s source, cache *image
 }
 
 func (r *response) loadBatch(ctx context.Context, client *http.Client) {
+	if r.viewCtx != nil {
+		if r.viewCtx.Err() != nil {
+			return
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(r.viewCtx, cancel)
+		defer stop()
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	total := 0
@@ -263,4 +282,9 @@ func (r *response) loadBatch(ctx context.Context, client *http.Client) {
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() != nil {
+		r.Images = nil
+		r.Failures = nil
+		r.Error = "cancel"
+	}
 }

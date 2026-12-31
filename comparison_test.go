@@ -85,7 +85,14 @@ func TestCompare(t *testing.T) {
 					if i == 1 {
 						size = len(long)
 					}
-					fmt.Fprintf(&out, "* %d FETCH (UID %d RFC822.SIZE %d FLAGS () ENVELOPE (NIL \"hello\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n", i, i, size)
+					tree := ""
+					if strings.Contains(cmd, "BODYSTRUCTURE") {
+						tree = fmt.Sprintf(` BODYSTRUCTURE ("TEXT" "HTML" NIL NIL NIL "7BIT" %d 1 NIL NIL NIL NIL)`, len(plain))
+						if i == 1 {
+							tree = " BODYSTRUCTURE " + structure
+						}
+					}
+					fmt.Fprintf(&out, "* %d FETCH (UID %d RFC822.SIZE %d FLAGS () ENVELOPE (NIL \"hello\" NIL NIL NIL NIL NIL NIL NIL NIL)%s)\r\n", i, i, size, tree)
 				}
 			case strings.HasPrefix(cmd, "UID FETCH 1 ") && strings.Contains(cmd, "BODYSTRUCTURE"):
 				fmt.Fprintf(&out, "* 1 FETCH (UID 1 BODYSTRUCTURE %s)\r\n", structure)

@@ -80,16 +80,9 @@ func (r response) freshView() response {
 	return r
 }
 
-// Prepare in list order after the IMAP batch arrives, off the UI path.
-// Snapshot the entries, never the live mailbox or credentials. A click on
-// any other entry can prepare it immediately without waiting for the batch.
-func (m *mailbox) prepareRecent(ids []uint32) {
-	var recent []cachedLetter
-	for _, id := range ids {
-		if b := m.cache.find(id); b != nil && b.ready != nil {
-			recent = append(recent, *b)
-		}
-	}
+// Prepare immutable snapshots off the click path. A click can run its
+// own decoding first. The shared sync.Once prevents duplicate work.
+func prepareRecent(recent []cachedLetter) {
 	if len(recent) == 0 {
 		return
 	}

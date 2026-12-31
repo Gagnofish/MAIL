@@ -124,6 +124,7 @@ function showForm(reason = "") {
   loginStatus(reason);
 }
 function offline(message) {
+  if ($("write").open || sending) return;
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   email = "";
   showForm();
@@ -252,8 +253,10 @@ async function startupState() {
   throw new Error("offline");
 }
 async function start() {
+  if ($("write").open || sending) return;
   try {
     const state = await startupState();
+    if ($("write").open || sending) return;
     if (state.error) return offline(describe(state.error));
     email = state.email || "";
     if (email) showMail();
@@ -368,16 +371,18 @@ function item(m) {
   const button = element("button", "", m.unread ? "message unread" : "message");
   button.dataset.uid = m.uid;
   const top = element("div", "", "row");
-  if (m.starred) {
+  for (const symbol of [m.starred && "star", m.attachment && "paperclip"].filter(Boolean)) {
     const star = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     const use = document.createElementNS(star.namespaceURI, "use");
-    use.setAttribute("href","#star");
+    star.classList.add(symbol);
+    star.setAttribute("aria-hidden","true");
+    use.setAttribute("href","#"+symbol);
     star.append(use);
     top.append(star);
   }
   const who = (["drafts","sent"].includes(role()) && m.to) || m.name || m.from || "未知发件人";
   const title = m.subject || "（无主题）";
-  button.setAttribute("aria-label", [m.unread?"未读":"",m.starred?"星标":"",who,title].join(" "));
+  button.setAttribute("aria-label", [m.unread?"未读":"",m.starred?"星标":"",m.attachment?"有附件":"",who,title].join(" "));
   top.append(element("bdi", who, "fromName"), element("time",dateOf(m)));
   button.append(top,element("div",title,"titleLine"));
   button.onpointerenter = e => { if (e.pointerType === "mouse") hintMessage(m,button); };
@@ -405,6 +410,7 @@ async function load(attempt = -1) {
   const version = ++revision;
   selection++;
   active = null;
+  validity = 0;
   $("inbox").classList.remove("reading");
   document.querySelector("article").hidden = true;
   $("empty").hidden = false;
@@ -441,15 +447,13 @@ async function load(attempt = -1) {
     allowMove = !!r.move;
     allowFlags = !!r.flags;
     validity = r.validity;
+    lastCheck = Date.now();
     const rows = r.messages || [], total = r.total || 0;
     if (!rows.length && offset) {offset = 0; return load();}
     if (!rows.length) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
     else $("list").replaceChildren(...rows.map(item));
     $("list").scrollTop = 0;
-    $("count").textContent = total <= 30 ? total + " 封邮件" : (offset + 1) + " – " + (offset + rows.length) + " / " + total;
-    $("prev").hidden = $("next").hidden = total <= 30;
-    $("prev").disabled = offset === 0;
-    $("next").disabled = offset + 30 >= total;
+    pageCounts(total,rows.length);
   } catch { if (version === revision && !$("write").open) offline(); }
   finally { if (version === revision) $("refreshBtn").disabled = false; }
 }
@@ -486,7 +490,7 @@ $("searchBtn").onclick = () => {
 };
 $("prev").onclick = () => {offset = Math.max(0,offset-30); load();};
 $("next").onclick = () => {offset += 30; load();};
-$("refreshBtn").onclick = () => {offset = 0; load();};
+$("refreshBtn").onclick = () => refreshList(true);
 $("back").onclick = () => $("inbox").classList.remove("reading");
 
 // The only HTML sink is a scriptless frame. Its document has a separate CSP,
@@ -497,6 +501,8 @@ function resetView() {
   currentView = null;
   if (v) {
     v.abort.abort();
+    // Native messaging doesn't propagate AbortSignal to the host.
+    if (extension && v.busy) api("cancelPictures",{...v.key,ticket:v.ticket}).catch(()=>{});
     v.observer.disconnect();
     cancelAnimationFrame(v.animation);
     for (const url of v.blobs.values()) URL.revokeObjectURL(url);
@@ -544,9 +550,14 @@ function resolvePictures(v,template) {
 function bindPictures(v) {
   const doc = v.frame.contentDocument;
   v.bindings = [];
+  v.nodes = new Map();
   const bind = (node,attr,text) => {
     if (!text?.includes(pendingPixel)) return;
     const template = text.replaceAll(pendingPixel,"");
+    for (const id of template.match(assetTag)||[]) {
+      if (!v.nodes.has(id)) v.nodes.set(id,new Set());
+      v.nodes.get(id).add(node);
+    }
     v.bindings.push(() => {
       let value = resolvePictures(v,template);
       if (attr === "srcset") {
@@ -588,6 +599,10 @@ function showRich(view,key) {
       if (v === currentView) fitLetter(v);
     },true);
     bindPictures(v);
+    if (!v.started && view.remote?.length) {
+      v.started=true;
+      requestAnimationFrame(()=>loadPictures(v,view.remote));
+    }
   };
   v.observer = new ResizeObserver(entries => {
     const width = entries[0].contentRect.width;
@@ -600,7 +615,6 @@ function showRich(view,key) {
   frame.srcdoc = resolvePictures(v,view.html);
   $("richArea").replaceChildren(frame);
   v.observer.observe($("richArea"));
-  if (Array.isArray(view.remote) && view.remote.length) loadPictures(v,view.remote);
 }
 const canRetryImage = reason => ["network","timeout","http","format","dns","redirect","proxy"].includes(reason);
 const imageReasons = {
@@ -633,6 +647,25 @@ $("picturePanel").addEventListener("beforetoggle", e => {
   $("picturePanel").style.top = Math.max(8, Math.min(innerHeight-190,rect.bottom+6))+"px";
   $("picturePanel").style.right = Math.max(12, Math.min(innerWidth-356,innerWidth-rect.right))+"px";
 });
+// Prefer visible pictures and nearby backgrounds as the reader scrolls.
+// Continue through all remaining images, including stylesheet references.
+function nextPicture(v,queue) {
+  if (queue.length===1) return queue.pop();
+  const box=$("reader").getBoundingClientRect();
+  const origin=v.frame.getBoundingClientRect().top;
+  let best=0, score=Infinity;
+  for (let i=0;i<queue.length;i++) {
+    for (const node of v.nodes.get(queue[i])||[]) {
+      const rect=node.getBoundingClientRect();
+      let distance=Math.max(0,box.top-origin-rect.bottom,origin+rect.top-box.bottom);
+      if (node.localName==="style") distance=1;
+      else if (!rect.width && !rect.height) distance=1e7;
+      if (distance<score) {score=distance;best=i;}
+    }
+    if (score===0) break;
+  }
+  return queue.splice(best,1)[0];
+}
 async function loadPictures(v,keys) {
   if (v.busy || v !== currentView) return;
   v.busy = true;
@@ -641,7 +674,7 @@ async function loadPictures(v,keys) {
   // Both transports return independent images as soon as they arrive.
   async function worker() {
     while (queue.length && v === currentView) {
-      const batch = queue.splice(0,1);
+      const batch = [nextPicture(v,queue)];
       if (v.bytes >= pictureLimit) {
         for (const id of batch) v.failed.set(id,"size");
         continue;
@@ -716,6 +749,18 @@ async function confirmSeen(pick,m,button,receipt) {
   }
 }
 
+// The host processes mailbox operations in order. Keep at most one open
+// on the wire. Discard superseded clicks before they enter the native pipe.
+let readQueue = Promise.resolve();
+function readSelected(key,pick) {
+  const result = readQueue.then(()=> pick===selection ? api("read",key) : null);
+  readQueue = result.then(()=>{},()=>{});
+  return result;
+}
+function updateActions(m) {
+  $("flag").textContent = m.starred ? "取消标记" : "标记旗标";
+  $("seen").textContent = m.unread ? "标为已读" : "标为未读";
+}
 async function read(m, button) {
   resetView();
   const pick = ++selection, listRevision = revision;
@@ -740,14 +785,27 @@ async function read(m, button) {
   for (const id of ["reply","edit","forward","more"]) $(id).hidden = true;
   try {
     const key = {email,folder,uid:m.uid,validity};
-    const r = await api("read", key);
+    const r = await readSelected(key,pick);
     clearTimeout(loading);
-    if (revision !== listRevision) return;
+    if (!r || revision !== listRevision) return;
     if (r.seen || r.receipt) markRow(m,button,false);
     if (pick !== selection) return;
     if (r.error === "changed") return start();
     if (r.error) { $("body").textContent = describe(r.error); return; }
     const d = r.mail || {};
+    // Backfill for servers that omitted BODYSTRUCTURE in the list.
+    if (d.files?.length && !m.attachment) {
+      m.attachment=true;
+      const row=$("list").querySelector('[data-uid="'+m.uid+'"]');
+      if (row) {
+        const next=item(m);
+        next.classList.add("active");
+        const focused=row===document.activeElement;
+        row.replaceWith(next);
+        if (focused) next.focus({preventScroll:true});
+        button=next;
+      }
+    }
     active = {m,key,d,body:r.body || "",clipped:r.clipped};
     $("clip").hidden = !r.clipped;
     $("body").textContent = r.body || "无纯文本正文";
@@ -782,8 +840,7 @@ async function read(m, button) {
     $("replyAll").hidden = draft || !d.reply || !others().length;
     $("forward").hidden = !!r.clipped;
     $("flag").hidden = $("seen").hidden = !allowFlags;
-    $("flag").textContent = m.starred ? "取消标记" : "标记旗标";
-    $("seen").textContent = m.unread ? "标为已读" : "标为未读";
+    updateActions(m);
     $("archive").hidden = !allowMove || !special("archive") || role()==="archive";
     $("trash").hidden = !allowMove || !special("trash") || role()==="trash";
     $("move").hidden = !allowMove || folders.length < 2;
@@ -799,16 +856,35 @@ $("actions").addEventListener("beforetoggle", e => {
 });
 $("actions").onclick = () => $("actions").hidePopover();
 async function change(action,destination) {
-  if (!active) return;
-  const key = active.key;
-  const pick = selection;
+  if (!active || changing) return;
+  const {key,m} = active;
+  const pick = selection, version = revision;
+  changing = true;
   $("more").disabled = true;
   try {
     const r = await api("change",{...key,change:action,destination});
-    if (r.error) toast(describe(r.error));
-    else if (pick===selection) load();
+    if (version!==revision) return;
+    if (r.error) return toast(describe(r.error));
+    if (action==="move") {
+      if (pick===selection) load();
+      else {changing=false; refreshList(true);}
+      return;
+    }
+    if (action==="star" || action==="unstar") m.starred = action==="star";
+    else m.unread = action==="unread";
+    const previous = $("list").querySelector('[data-uid="'+key.uid+'"]');
+    if (previous) {
+      const next = item(m);
+      next.classList.toggle("active",previous.classList.contains("active"));
+      previous.replaceWith(next);
+    }
+    if (pick===selection) updateActions(m);
+    if ((filter==="starred" && !m.starred) || (filter==="unread" && !m.unread)) {
+      changing=false;
+      refreshList(true);
+    }
   } catch {toast(messages.action);}
-  finally {$("more").disabled = false;}
+  finally {changing=false; $("more").disabled = false;}
 }
 $("seen").onclick = () => change(active.m.unread ? "read":"unread");
 $("flag").onclick = () => change(active.m.starred ? "unstar":"star");
@@ -868,6 +944,8 @@ function resetWrite() {
   dirty = false;
   for (const id of ["to","cc","bcc","title","text","upload"]) $(id).value = "";
   $("uploads").replaceChildren();
+  clearDrop();
+  checkSize();
   $("ccRow").hidden = $("bccRow").hidden = $("status").hidden = true;
   $("expand").hidden = false;
 }
@@ -876,14 +954,107 @@ function writeStatus(value,pending=false) {
   $("status").textContent = value;
   $("status").classList.toggle("pending",pending);
 }
+let sizeRevision = 0, sizeTimer, overLimit = false;
+function formatBytes(size) {
+  if (size<1000) return size+" B";
+  const mb = size>=1000000;
+  return Number((size/(mb?1000000:1000)).toFixed(2)) + (mb?" MB":" KB");
+}
+function composeText() {
+  return {to:$("to").value,cc:$("cc").value,bcc:$("bcc").value,subject:$("title").value,body:$("text").value,replyID,files:[]};
+}
+// The count next to the file name is its original size. The second
+// figure also includes the encoded text, attachment headers and Base64.
+function checkSize() {
+  const seq = ++sizeRevision, out = $("fileSize");
+  clearTimeout(sizeTimer);
+  overLimit = tooLarge();
+  out.hidden = !files.length;
+  out.classList.remove("over");
+  if (!files.length) {out.textContent="";return;}
+  const total = files.reduce((n,f)=>n+(f.size||0),0);
+  const missing = files.some(f=>f.key);
+  const label = missing ? (total?"本地附件 "+formatBytes(total)+" · ":"")+"转发附件将在发送前检查" :
+    "附件合计 "+formatBytes(total);
+  const warn = () => {
+    overLimit = true;
+    out.classList.add("over");
+    out.textContent = "预计整封邮件超过 20 MB，请移除部分附件或缩短正文。";
+  };
+  if (overLimit) return warn();
+  out.textContent = label;
+  if (missing) return;
+  sizeTimer=setTimeout(async ()=>{
+    if (seq!==sizeRevision || sending || !$("write").open) return;
+    const compose = composeText();
+    compose.files = files.map(f=>({name:f.name,size:f.size}));
+    try {
+      const r=await api("estimate",{email,compose});
+      if (seq!==sizeRevision || sending || !$("write").open) return;
+      if (r.error==="mailSize") return warn();
+      if (r.estimated) out.textContent = label+"　·　整封约 "+formatBytes(r.estimated)+" / 20 MB";
+    } catch { /* Sending always repeats the check on the full message. */ }
+  },160);
+}
 function showFiles() {
   $("uploads").replaceChildren(...files.map((f,i)=>{
-    const b = element("button",f.name+"　×");
+    const b = element("button","");
+    const name=element("span",f.name,"fileName");
+    name.dir="auto";
+    b.append(name);
+    if (!f.key) b.append(element("span",formatBytes(f.size),"bytes"));
+    b.append(element("span","×"));
     b.title = "移除 " + f.name;
-    b.onclick = () => {files.splice(i,1); dirty = true; showFiles(); writeStatus(tooLarge()?messages.mailSize:"");};
+    b.setAttribute("aria-label",b.title);
+    b.onclick = () => {
+      files.splice(i,1);
+      dirty=true;
+      writeStatus("");
+      showFiles();
+    };
     return b;
   }));
+  checkSize();
 }
+function addFiles(selected) {
+  if (sending || !$("write").open || !selected.length) return;
+  files=files.concat(selected);
+  dirty=true;
+  writeStatus("");
+  showFiles();
+}
+function fileDrag(e) {
+  return e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+}
+document.addEventListener("dragover",e=>{
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  const target=$("write").open && !sending && $("write").contains(e.target);
+  e.dataTransfer.dropEffect=target?"copy":"none";
+  $("write").classList.toggle("dropping",target);
+});
+function clearDrop() { $("write").classList.remove("dropping"); }
+document.addEventListener("dragleave",e=>{
+  if (!$("write").contains(e.relatedTarget)) clearDrop();
+});
+document.addEventListener("dragend",clearDrop);
+document.addEventListener("drop",e=>{
+  clearDrop();
+  if (!fileDrag(e)) return;
+  e.preventDefault();
+  if (!$("write").contains(e.target)) return;
+  const selected = [...e.dataTransfer.items].filter(it=>it.kind==="file" && !it.webkitGetAsEntry?.()?.isDirectory)
+    .map(it=>it.getAsFile()).filter(Boolean);
+  addFiles(e.dataTransfer.items.length ? selected : [...e.dataTransfer.files]);
+});
+$("write").addEventListener("paste",e=>{
+  if (!e.clipboardData || sending) return;
+  const images = [...e.clipboardData.files].filter(f=>f.type.startsWith("image/"));
+  if (!images.length) return;
+  e.preventDefault();
+  addFiles(images.map((f,i)=>f.name==="image.png" ?
+    new File([f],"截图-"+Date.now()+"-"+(i+1)+".png",{type:f.type}) : f));
+});
 function expand() {
   $("ccRow").hidden = $("bccRow").hidden = false;
   $("expand").hidden = true;
@@ -926,12 +1097,16 @@ $("attach").onclick = () => $("upload").click();
 $("upload").onchange = () => {
   const added = [...$("upload").files];
   $("upload").value = "";
-  files = files.concat(added);
-  dirty = true;
-  showFiles();
-  writeStatus(tooLarge()?messages.mailSize:"");
+  addFiles(added);
 };
-$("write").oninput = () => {dirty=true;};
+$("write").oninput = e => {
+  if (e.target===$("upload")) return;
+  dirty=true;
+  if (files.length) {
+    if ($("status").textContent===messages.mailSize) writeStatus("");
+    checkSize();
+  }
+};
 $("write").oncancel = e => { e.preventDefault(); $("close").click(); };
 $("close").onclick = () => {
   if (sending || (dirty && !window.confirm("要放弃尚未保存的邮件吗？"))) return;
@@ -941,11 +1116,14 @@ $("close").onclick = () => {
 window.addEventListener("beforeunload", e => {
   if (dirty || sending) {e.preventDefault(); e.returnValue="";}
 });
-// Apple limits the entire encoded message. This is just a lower bound,
-// excluding MIME headers and line wrapping. The host checks the final bytes.
+// First reject files whose Base64 with CRLF cannot fit even in an
+// empty letter. The host estimates the rest and validates the final MIME.
 const messageLimit = 20000000;
 const blockSize = 384*1024;
-const encodedBytes = size => 4*Math.ceil(size/3);
+function encodedBytes(size) {
+  const chars=4*Math.ceil(size/3);
+  return chars ? chars+2*Math.floor((chars-1)/76) : 0;
+}
 function tooLarge() {
   return files.reduce((total,f)=>total+encodedBytes(f.size||0),0)>messageLimit;
 }
@@ -973,7 +1151,10 @@ async function collectFiles(compose) {
 }
 async function submit(draft) {
   if (sending) return;
-  if (tooLarge()) return writeStatus(messages.mailSize);
+  if (overLimit || tooLarge()) {
+    $("fileSize").scrollIntoView({block:"nearest"});
+    return;
+  }
   if (!draft && ![$("to"),$("cc"),$("bcc")].some(el=>el.value.trim())) return writeStatus(messages.recipient);
   if (!draft && !$("title").value.trim() && !window.confirm("确定发送无主题邮件？")) return;
   sending = true;
@@ -982,7 +1163,7 @@ async function submit(draft) {
   controls.forEach(b=>b.disabled=true);
   let submitted=false, ticket="";
   try {
-    const compose = {to:$("to").value,cc:$("cc").value,bcc:$("bcc").value,subject:$("title").value,body:$("text").value,replyID,files:[]};
+    const compose = composeText();
     const payload = await collectFiles(compose);
     for (let offset=0; offset<payload.size; offset+=blockSize) {
       writeStatus("正在准备附件　"+Math.floor(100*offset/payload.size)+"%",true);
@@ -1041,7 +1222,8 @@ async function checkSession() {
     }
     const user = email;
     const r = await api("state");
-    if (busy || user !== email) return;
+    // The editor may have opened while the vault check was in flight.
+    if (busy || user !== email || sending || $("write").open) return;
     if (r.error) return offline(describe(r.error));
     if (r.email !== user) {
       for (const d of document.querySelectorAll("dialog[open]")) d.close();
@@ -1050,46 +1232,98 @@ async function checkSession() {
     }
   } catch {if (!$("write").open) offline();}
 }
-// Refresh the first inbox page without interrupting reading or typing.
-let checking = false;
+// Keep the current reading pane, its image URLs, focus and scroll position.
+// Even if a message falls off the first page, do not interrupt the reader.
+let checking = false, changing = false, lastCheck = 0;
 function canSync() {
-  return email && !busy && !document.hidden && !$("inbox").hidden && folder === "INBOX" &&
-    !offset && !$("refreshBtn").disabled && $("find").hidden && !$("list").scrollTop &&
+  return email && !busy && !changing && !document.hidden && !$("inbox").hidden &&
+    folder==="INBOX" && !offset && !$("refreshBtn").disabled && $("find").hidden &&
     !document.querySelector("dialog[open]") && !document.querySelector(".notice button");
 }
-setInterval(async () => {
-  if (checking || !canSync()) return;
-  const snapshot = revision;
+function updatePage(rows,total) {
+  const list = $("list"), old = [...list.querySelectorAll(".message")];
+  const previous = new Map(old.map(b=>[b.dataset.uid,b]));
+  const scroll = list.scrollTop;
+  const listTop = list.getBoundingClientRect().top;
+  const anchor = scroll>0 && old.find(b=>b.getBoundingClientRect().bottom>listTop);
+  const top = anchor && anchor.getBoundingClientRect().top;
+  const focus = document.activeElement?.closest(".message")?.dataset.uid;
+  const items = rows.map(m=>{
+    const b = previous.get(String(m.uid));
+    const selected = active?.m.uid===m.uid;
+    if (selected) {
+      if (active.d.files?.length) m.attachment=true;
+      Object.assign(active.m,m);
+      updateActions(active.m);
+    }
+    if (b && b.classList.contains("unread")===m.unread &&
+        !!b.querySelector(".star")===m.starred && !!b.querySelector(".paperclip")===!!m.attachment &&
+        b.querySelector("time").textContent===dateOf(m)) return b;
+    const next = item(selected ? active.m : m);
+    next.classList.toggle("active",selected);
+    return next;
+  });
+  if (!items.length) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
+  else if (items.length!==old.length || items.some((b,i)=>old[i]!==b)) {
+    list.replaceChildren(...items);
+    if (focus) items.find(b=>b.dataset.uid===focus)?.focus({preventScroll:true});
+    const same = anchor && items.find(b=>b.dataset.uid===anchor.dataset.uid);
+    list.scrollTop = same ? list.scrollTop+same.getBoundingClientRect().top-top : scroll;
+  }
+  pageCounts(total,rows.length);
+}
+function pageCounts(total,n) {
+  $("count").textContent = total<=30 ? total+" 封邮件" : (offset+1)+" – "+(offset+n)+" / "+total;
+  $("prev").hidden = $("next").hidden = total<=30;
+  $("prev").disabled = offset===0;
+  $("next").disabled = offset+30>=total;
+}
+async function refreshList(manual=false) {
+  if (checking || changing || (!manual && !canSync())) return;
+  if (manual && !validity) return load();
+  const version = revision, pick = selection;
   checking = true;
+  if (manual) $("refreshBtn").disabled = true;
   try {
-    const r = await api("list",{email,folder,background:true});
-    if (!canSync() || snapshot !== revision || r.error) return;
-    if (r.validity !== validity) return load();
-    const rows = r.messages || [];
-    if (!rows.length) {
-      if ($("list").querySelector(".message")) load();
+    const r = await api("list",{email,folder,filter,search,offset,background:!manual});
+    if (version!==revision || pick!==selection || changing || (!manual && !canSync())) return;
+    if (r.error==="changed") return start();
+    if (manual && r.error==="auth" && !$("write").open) return showForm(describe(r.error));
+    if (r.error) {
+      if (manual) toast(describe(r.error));
       return;
     }
-    const existing = [...$("list").querySelectorAll(".message")];
-    if (existing.length === rows.length && rows.every((m,i) => existing[i].dataset.uid === String(m.uid)
-      && existing[i].classList.contains("unread") === m.unread
-      && !!existing[i].querySelector("svg") === m.starred)) return;
-    const items = rows.map(item);
-    for (const b of items) if (active && b.dataset.uid===String(active.m.uid)) b.classList.add("active");
-    $("list").replaceChildren(...items);
-    $("count").textContent = r.total <= 30 ? r.total+" 封邮件" : "1 – "+rows.length+" / "+r.total;
-    $("prev").hidden = $("next").hidden = r.total <= 30;
-    $("next").disabled = r.total <= 30;
-  } catch { /* Leave the current message readable on transient network failure. */ }
-  finally { checking = false; }
-},120000);
-setInterval(checkSession, 45000);
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    checkSession();
-    if (!updateState) backgroundUpdate();
+    if (r.validity!==validity) return load();
+    const rows = r.messages || [];
+    if (!rows.length && offset) {offset=0; return load();}
+    allowMove=!!r.move;
+    allowFlags=!!r.flags;
+    if (manual && r.folders?.length) {
+      folders = r.folders;
+      $("folders").replaceChildren(...folders.map(folderOption));
+      $("folders").value = folder;
+    }
+    lastCheck = Date.now();
+    updatePage(rows,r.total || 0);
+  } catch {
+    if (manual && version===revision) toast(messages.network);
+  } finally {
+    checking=false;
+    if (manual && version===revision) $("refreshBtn").disabled=false;
   }
+}
+setInterval(()=>refreshList(),120000);
+setInterval(checkSession,45000);
+$("write").addEventListener("close",()=>{clearDrop();checkSession();});
+async function resumeInbox() {
+  await checkSession();
+  if (canSync() && Date.now()-lastCheck>=15000) refreshList();
+  if (!updateState) backgroundUpdate();
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) resumeInbox();
 });
+window.addEventListener("online",()=>{if (!retryInbox && canSync()) refreshList();});
 window.addEventListener("pagehide", clearMail);
 window.addEventListener("pageshow", e => {if (e.persisted) start();});
 start();

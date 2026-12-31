@@ -35,6 +35,8 @@ type request struct {
 }
 
 type response struct {
+	Estimated  int64 `json:"estimated,omitempty"`
+	viewCtx    context.Context
 	Next       string `json:"next,omitempty"`
 	Progress   int    `json:"progress,omitempty"`
 	updateWork func(context.Context) *updateStatus
@@ -65,15 +67,17 @@ type response struct {
 }
 
 type summary struct {
-	size    int64
-	To      string `json:"to,omitempty"`
-	UID     uint32 `json:"uid"`
-	Name    string `json:"name"`
-	From    string `json:"from"`
-	Subject string `json:"subject"`
-	Date    int64  `json:"date"`
-	Unread  bool   `json:"unread"`
-	Starred bool   `json:"starred"`
+	Attachment bool `json:"attachment,omitempty"`
+	parts      []sectionPart
+	size       int64
+	To         string `json:"to,omitempty"`
+	UID        uint32 `json:"uid"`
+	Name       string `json:"name"`
+	From       string `json:"from"`
+	Subject    string `json:"subject"`
+	Date       int64  `json:"date"`
+	Unread     bool   `json:"unread"`
+	Starred    bool   `json:"starred"`
 }
 
 type credential struct {
@@ -125,7 +129,7 @@ func (a *app) disconnect() {
 	a.account = ""
 	a.seenTasks = nil
 	a.cache = nil
-	a.images = nil
+	a.stopPictures()
 }
 
 func fail(code string) response { return response{Error: code} }
@@ -197,11 +201,11 @@ func (a *app) handle(ctx context.Context, q request) response {
 		}
 		a.box, a.account, a.version = box, c.email, saved.version
 		return response{Email: c.email}
-	case "send", "draft":
+	case "send", "draft", "estimate":
 		if q.Compose == nil {
 			return fail("input")
 		}
-	case "read", "download", "change", "pictures", "hint":
+	case "read", "download", "change", "pictures", "cancelPictures", "hint":
 		if q.UID == 0 || q.Validity == 0 {
 			return fail("missing")
 		}
@@ -233,6 +237,16 @@ func (a *app) handle(ctx context.Context, q request) response {
 	}
 
 	switch q.Op {
+	case "estimate":
+		// Use only metadata and message text. Do not bind uploads or open
+		// a network connection for estimates, even for forwarded mail.
+		msg, code := buildLetter(c.email, q.Compose, false, true)
+		return response{Estimated: msg.estimated, Error: code}
+	case "cancelPictures":
+		if a.images.matches(q) {
+			a.stopPictures()
+		}
+		return response{}
 	case "upload":
 		a.account, a.version = c.email, c.version
 		return a.acceptBlock(q)
@@ -276,10 +290,11 @@ func (a *app) handle(ctx context.Context, q request) response {
 		}
 		r := a.images.selectKeys(q.Keys)
 		r.cache = a.cache
+		r.viewCtx = a.images.ctx
 		return r
 	}
 	if q.Op == "read" {
-		a.images = nil
+		a.stopPictures()
 	}
 	// Retry only safe reads on stale connections. Setting Seen is idempotent.
 	reused := a.box != nil && q.Op != "change"
@@ -308,7 +323,8 @@ func (a *app) handle(ctx context.Context, q request) response {
 				r.View.includeRecent(a.cache)
 			}
 			if q.Op == "read" && r.View != nil && len(r.View.remote) > 0 {
-				a.images = &imageQueue{folder: q.Folder, uid: q.UID, validity: q.Validity, ticket: r.View.Ticket, sources: r.View.remote}
+				viewCtx, cancel := context.WithCancel(context.Background())
+				a.images = &imageQueue{ctx: viewCtx, cancel: cancel, folder: q.Folder, uid: q.UID, validity: q.Validity, ticket: r.View.Ticket, sources: r.View.remote}
 			}
 			return r
 		}

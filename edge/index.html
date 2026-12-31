@@ -15,6 +15,7 @@
   <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 0 1 15-3l2 3m0-6v6h-6M20 14a8.5 8.5 0 0 1-15 3l-2-3m0 6v-6h6"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
   <symbol id="chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="paperclip" viewBox="0 0 24 24"><path d="M20 12 11 21A6 6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></symbol>
   <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3 7 7 .5-5.4 5 1.6 7-6.2-3.7-6.2 3.7 1.6-7L2 9.5 9 9Z"/></symbol>
 </svg>
 <main id="onboard" hidden>
@@ -129,10 +130,11 @@
   <div class="line"><label for="title">主题</label><input id="title" maxlength="250" autocomplete="off"></div>
   <textarea id="text" maxlength="125000" aria-label="正文" placeholder="正文"></textarea>
   <div id="uploads"></div>
+  <div id="fileSize" aria-live="polite" hidden></div>
   <div id="status" role="status" hidden></div>
   <div class="buttons">
     <input type="file" id="upload" multiple hidden>
-    <button id="attach"><svg viewBox="0 0 24 24"><path d="M20 12 11 21A6 6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></svg>附件</button>
+    <button id="attach" title="选择或拖入文件，也可以粘贴截图"><svg viewBox="0 0 24 24"><use href="#paperclip"/></svg>附件</button>
     <button id="draft">存为新草稿</button>
     <button class="primary" id="send">发送</button>
   </div>

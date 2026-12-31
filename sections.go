@@ -30,6 +30,32 @@ type sectionPart struct {
 	deferFile bool
 }
 
+func hasAttachment(tree imap.BodyStructure) bool {
+	if tree == nil {
+		return false
+	}
+	found := false
+	tree.Walk(func(path []int, bs imap.BodyStructure) bool {
+		if found || len(path) > 32 {
+			return false
+		}
+		part, ok := bs.(*imap.BodyStructureSinglePart)
+		if !ok {
+			return true
+		}
+		if disp := part.Disposition(); disp != nil {
+			found = strings.EqualFold(disp.Value, "attachment")
+		} else {
+			// Match the MIME reader's handling of text and inline CID
+			// resources, even when Content-Disposition is absent.
+			found = !strings.HasPrefix(part.MediaType(), "text/") && part.ID == "" &&
+				(part.Extended == nil || part.Extended.Location == "")
+		}
+		return false
+	})
+	return found
+}
+
 func planSections(tree imap.BodyStructure) []sectionPart {
 	if _, ok := tree.(*imap.BodyStructureMultiPart); !ok {
 		return nil
@@ -81,6 +107,9 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 }
 
 func (m *mailbox) structure(uid imap.UID) ([]sectionPart, error) {
+	if parts := m.cache.plans[uint32(uid)]; len(parts) > 0 {
+		return parts, nil
+	}
 	items, err := m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
 	if err != nil {
 		return nil, err

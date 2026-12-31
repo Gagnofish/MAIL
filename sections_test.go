@@ -147,3 +147,24 @@ func TestSectionPlanning(t *testing.T) {
 		t.Fatal("attachment-only content must use original path")
 	}
 }
+
+func TestAttachmentIndicator(t *testing.T) {
+	part := &imap.BodyStructureSinglePart{Type: "IMAGE", Subtype: "PNG", ID: "<CID>", Params: map[string]string{"name": "logo.png"}}
+	if hasAttachment(nil) || hasAttachment(part) {
+		t.Fatal("inline image treated as a file")
+	}
+	part.Extended = &imap.BodyStructureSinglePartExt{Disposition: &imap.BodyStructureDisposition{Value: "INLINE"}}
+	if hasAttachment(part) {
+		t.Fatal("inline resource indicator")
+	}
+	part.Extended.Disposition.Value = "ATTACHMENT"
+	if !hasAttachment(part) {
+		t.Fatal("explicit attachment with CID missing")
+	}
+	text := &imap.BodyStructureSinglePart{Type: "TEXT", Subtype: "HTML"}
+	pdf := &imap.BodyStructureSinglePart{Type: "APPLICATION", Subtype: "PDF"}
+	tree := &imap.BodyStructureMultiPart{Subtype: "MIXED", Children: []imap.BodyStructure{text, pdf}}
+	if hasAttachment(text) || !hasAttachment(tree) {
+		t.Fatal("multipart indicator")
+	}
+}

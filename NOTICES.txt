@@ -1,4 +1,4 @@
-MAIL 1.8 · Third-party notices
+MAIL 1.9 · Third-party notices
 
 This release does not bundle third-party email artwork.
 MAIL is independent of, and is not endorsed by, Google or Apple.

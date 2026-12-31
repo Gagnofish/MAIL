@@ -38,12 +38,15 @@ func TestHintAndLightRefresh(t *testing.T) {
 				fmt.Fprint(srv, "* 1 EXISTS\r\n* FLAGS (\\Seen)\r\n* OK [UIDVALIDITY 8] valid\r\n* OK [UIDNEXT 88] next\r\n")
 			case strings.HasPrefix(cmd, "FETCH 1 ") || strings.HasPrefix(cmd, "FETCH 1:1 "):
 				if stamps.Add(1) == 1 {
+					if !strings.Contains(cmd, "BODYSTRUCTURE") {
+						t.Error("no attachment metadata")
+					}
 					if !strings.Contains(cmd, "ENVELOPE") {
 						t.Error("no initial envelope")
 					}
-					fmt.Fprintf(srv, "* 1 FETCH (UID 87 FLAGS () RFC822.SIZE %d ENVELOPE (NIL \"hello\" NIL NIL NIL NIL NIL NIL NIL NIL))\r\n", len(raw))
+					fmt.Fprintf(srv, "* 1 FETCH (UID 87 FLAGS () RFC822.SIZE %d ENVELOPE (NIL \"hello\" NIL NIL NIL NIL NIL NIL NIL NIL) BODYSTRUCTURE ((\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 5 1 NIL NIL NIL NIL)(\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 270000 NIL (\"ATTACHMENT\" NIL) NIL NIL) \"MIXED\" NIL NIL NIL NIL))\r\n", len(raw))
 				} else {
-					if strings.Contains(cmd, "ENVELOPE") || !strings.Contains(cmd, "FLAGS") {
+					if strings.Contains(cmd, "ENVELOPE") || strings.Contains(cmd, "BODYSTRUCTURE") || !strings.Contains(cmd, "FLAGS") {
 						t.Error("not a lightweight refresh")
 					}
 					fmt.Fprint(srv, "* 1 FETCH (UID 87 FLAGS (\\Seen \\Flagged))\r\n")
@@ -82,7 +85,7 @@ func TestHintAndLightRefresh(t *testing.T) {
 		t.Fatal("hover must be read-only and deduplicated")
 	}
 	list, err := m.query(request{Op: "list", Background: true})
-	if err != nil || len(list.Messages) != 1 || !list.Messages[0].Starred || list.Messages[0].Unread || list.Messages[0].Subject != "hello" || listed.Load() != 1 {
+	if err != nil || len(list.Messages) != 1 || !list.Messages[0].Attachment || !list.Messages[0].Starred || list.Messages[0].Unread || list.Messages[0].Subject != "hello" || listed.Load() != 1 {
 		t.Fatal("metadata merge failed", err, list)
 	}
 	// A slow Seen acknowledgement for another UID must not delay a cache hit.

@@ -7,7 +7,7 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.8.0 --product-version 1.8.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.9.0 --product-version 1.9.0
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -27,16 +27,16 @@ ARM64 设备将 GOARCH 设置为 arm64。go-winres 只用于生成信封图标�
 - release.go 从仓库 1518874974 查询最新正式版，要求两个下载均由 GitHub Actions 上传。除 HTTPS 和固定下载地址外，还核对 API 摘要、SHA256SUMS.txt 中的 ZIP 校验值、PE 架构和扩展清单。更新依赖现有文件名及目录结构。调整扩展文件集合、权限、公钥或 CSP 前，需先发布兼容原格式的过渡版本。
 - update.go 在安装目录加跨进程锁，准备带版本号的程序，逐项替换扩展资源，最后原子替换 native-host.json。失败时使用当前程序嵌入的资源恢复。更新过程不读取 Windows 凭据、不运行压缩包内的脚本。edge/open.js 在最后一个 MAIL 标签页关闭后请求重新加载扩展。
 - app.go 限定浏览器可调用的操作，负责认证和会话变更。transport.go 处理回环接口、请求来源和扩展消息。edge/ 下是全部页面资源。
-- mail.go 和 folders.go 负责 IMAP。reading.go 处理只读预取、当前文件夹的内存缓存与已读确认。prepared.go 负责预先解析正文和每次打开时刷新图片访问标识，sections.go 处理 IMAP 分段读取。parse.go 提取 MIME 正文和附件。render.go 过滤图文内容，pictures.go 负责受限的 HTTPS 图片获取。image_proxy.go 和 image_proxy_windows.go 处理代理选择，cached_images.go 负责短时内存缓存，public_images.go 负责只读缓存的验证和过期检查。send.go 核对 MIME 编码后的整封大小和服务器声明的 SIZE，通过 STARTTLS 发信，SMTP 确认后单独保存副本。
+- mail.go 和 folders.go 负责 IMAP。reading.go 逐封接收只读预取结果，管理当前文件夹的内存缓存与已读确认。prepared.go 负责预先解析正文和每次打开时刷新图片访问标识，sections.go 根据 BODYSTRUCTURE 识别附件并复用分段读取计划。parse.go 提取 MIME 正文和附件。render.go 过滤图文内容，pictures.go 负责受限的 HTTPS 图片获取。image_proxy.go 和 image_proxy_windows.go 处理代理选择，cached_images.go 负责短时内存缓存，public_images.go 负责只读缓存的验证和过期检查。send.go 在本机估算附件编码、换行和邮件头的大小，发送时再核对 MIME 编码后的整封大小和服务器声明的 SIZE，通过 STARTTLS 发信，SMTP 确认后单独保存副本。
 - upload.go 在内存中按顺序接收浏览器发来的分块，核对一次性标识、偏移量和文件长度。download.go 通过 IMAP BODY.PEEK 分段读取附件，保持同一 MIME 解码器并逐块返回给浏览器。attachments_test.go 使用模拟数据检查文件边界、整封大小、传输损坏和账户切换。
 - 测试只连接内存管道和本机测试服务。没有真实凭据，不向外部发送邮件。Linux 下可以运行测试和交叉编译，Windows 凭据读写和 Edge 扩展安装需在 Windows 中另行验证。
 
 ## 发布新版本
 
-使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.8.1`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
+使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.9.1`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
 
 GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，核对单文件下载与自动更新包中的程序一致并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
-可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.8.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.9.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
 
 如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。

@@ -31,6 +31,7 @@ type mailbox struct {
 	folders          []folder
 	cache            readingCache
 	pending          *imapTask
+	warmed           <-chan cachedLetter
 	acknowledgements []*imapTask
 }
 
@@ -94,8 +95,8 @@ func (m *mailbox) query(q request) (response, error) {
 	if q.Folder == "" {
 		q.Folder = "INBOX"
 	}
-	if q.Op == "read" && m.pending == nil && q.Validity != 0 && m.cache.validity == q.Validity &&
-		m.cache.folder == q.Folder && m.cache.find(q.UID) != nil && m.c.Mailbox() != nil {
+	if q.Op == "read" && q.Validity != 0 && m.cache.validity == q.Validity &&
+		m.cache.folder == q.Folder && m.c.Mailbox() != nil && m.readyToRead(q.UID) {
 		return m.read(q, m.cache.readOnly)
 	}
 	m.finish()
@@ -152,6 +153,7 @@ func (m *mailbox) query(q request) (response, error) {
 	if q.Offset >= total {
 		m.cache.entries = nil
 		m.cache.sizes = nil
+		m.cache.plans = nil
 		m.cache.page = summaryPage{}
 		return r, nil
 	}
@@ -170,7 +172,22 @@ func (m *mailbox) query(q request) (response, error) {
 	page := m.cache.page
 	minimal := !filtered && box.UIDNext != 0 && page.next == box.UIDNext && page.total == total && page.offset == q.Offset && len(page.rows) == int(end-start)
 	fetch := func(full bool) ([]*imapclient.FetchMessageBuffer, error) {
-		return m.c.Fetch(nums, &imap.FetchOptions{UID: true, Flags: true, RFC822Size: full, Envelope: full, InternalDate: full}).Collect()
+		opt := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: full, Envelope: full, InternalDate: full}
+		if full {
+			// Ask for the MIME tree in the same round trip. No file contents
+			// or external images are fetched for the attachment indicator.
+			opt.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
+		}
+		items, err := m.c.Fetch(nums, opt).Collect()
+		if full && err != nil {
+			// Some IMAP servers reject BODYSTRUCTURE on malformed mail.
+			var status *imap.Error
+			if errors.As(err, &status) {
+				opt.BodyStructure = nil
+				return m.c.Fetch(nums, opt).Collect()
+			}
+		}
+		return items, err
 	}
 	items, err := fetch(!minimal)
 	if err != nil {
@@ -210,7 +227,12 @@ func (m *mailbox) query(q request) (response, error) {
 		if date.IsZero() {
 			date = env.Date
 		}
+		var parts []sectionPart
+		if item.RFC822Size >= splitThreshold {
+			parts = planSections(item.BodyStructure)
+		}
 		r.Messages = append(r.Messages, summary{
+			Attachment: hasAttachment(item.BodyStructure), parts: parts,
 			size: item.RFC822Size, To: to, UID: uint32(item.UID), Name: short(from.Name, 256), From: short(from.Addr(), 320),
 			Subject: short(env.Subject, 800), Date: date.Unix(),
 			Unread: !slices.Contains(item.Flags, imap.FlagSeen), Starred: slices.Contains(item.Flags, imap.FlagFlagged),
@@ -223,11 +245,15 @@ func (m *mailbox) query(q request) (response, error) {
 		return !slices.ContainsFunc(r.Messages, func(row summary) bool { return row.UID == b.uid })
 	})
 	m.cache.sizes = make(map[uint32]int64, len(r.Messages))
+	m.cache.plans = make(map[uint32][]sectionPart)
 	if !filtered {
 		m.cache.page = summaryPage{next: box.UIDNext, total: total, offset: q.Offset, rows: make(map[uint32]summary, len(r.Messages))}
 	}
 	for _, row := range r.Messages {
 		m.cache.sizes[row.UID] = row.size
+		if len(row.parts) > 0 {
+			m.cache.plans[row.UID] = row.parts
+		}
 		if !filtered {
 			m.cache.page.rows[row.UID] = row
 		}

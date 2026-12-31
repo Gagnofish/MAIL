@@ -270,3 +270,39 @@ func TestAttachmentListAndBlockBoundaries(t *testing.T) {
 		t.Fatal("missing final confirmation")
 	}
 }
+
+func TestSizeEstimateWithoutFileContents(t *testing.T) {
+	ctx := context.Background()
+	a := &app{vault: &testVault{credential{testAddress, dummy, 1}}}
+	defer a.disconnect()
+	d := &outgoing{Body: "测试\n正文", Subject: "附件", To: "one@example.org", Bcc: "hidden@example.org"}
+	for _, n := range []int64{0, 1, 56, 57, 58, 114, 115, 1048577} {
+		d.Files = append(d.Files, file{Name: fmt.Sprintf("截图-%d.png", n), Size: n})
+	}
+	q := request{Op: "estimate", Email: testAddress, Compose: d}
+	r := a.handle(ctx, q)
+	if r.Error != "" || r.Estimated == 0 || a.box != nil || a.upload != nil {
+		t.Fatal("unexpected estimate", r.Error, r.Estimated)
+	}
+	for i := range d.Files {
+		d.Files[i].Data = make([]byte, d.Files[i].Size)
+	}
+	msg, code := makeLetter(testAddress, d, false)
+	// Date/Message-ID generation can change a few header bytes.
+	if diff := int64(len(msg.raw)) - r.Estimated; code != "" || diff < -6 || diff > 6 {
+		t.Fatalf("estimate %d actual %d code %s", r.Estimated, len(msg.raw), code)
+	}
+	d.To = ""
+	d.Files = []file{{Name: "big.bin", Size: 14_800_000}}
+	if r := a.handle(ctx, q); r.Error != "mailSize" {
+		t.Fatal("overhead not detected", r.Error)
+	}
+	d.Files[0].Size = 14_000_000
+	if r := a.handle(ctx, q); r.Error != "" || r.Estimated < 19_000_000 || r.Estimated > messageLimit {
+		t.Fatal("preview before recipient", r.Error)
+	}
+	d.Files[0].Size = -1
+	if r := a.handle(ctx, q); r.Error != "attachment" {
+		t.Fatal("bad size accepted")
+	}
+}

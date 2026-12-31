@@ -30,9 +30,10 @@ type outgoing struct {
 	Files   []file `json:"files"`
 }
 type letter struct {
-	raw  []byte
-	rcpt []string
-	id   string
+	estimated int64
+	raw       []byte
+	rcpt      []string
+	id        string
 }
 
 func validAddress(s string) bool {
@@ -44,6 +45,20 @@ func validAddress(s string) bool {
 }
 
 func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
+	return buildLetter(from, d, draft, false)
+}
+
+// go-message wraps attachment Base64 at 76 columns. MIME boundaries
+// and the final CRLF are already counted by the empty-part writer.
+func attachmentWireBytes(n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	encoded := 4 * ((n + 2) / 3)
+	return encoded + 2*((encoded-1)/76)
+}
+
+func buildLetter(from string, d *outgoing, draft, estimate bool) (letter, string) {
 	var msg letter
 	if len(d.Body) > 500000 || len(d.Subject) > 800 {
 		return msg, "large"
@@ -90,7 +105,7 @@ func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 			h.SetAddressList([]string{"To", "Cc", "Bcc"}[i], addrs)
 		}
 	}
-	if (!draft && len(msg.rcpt) == 0) || len(msg.rcpt) > 50 {
+	if (!draft && !estimate && len(msg.rcpt) == 0) || len(msg.rcpt) > 50 {
 		return msg, "recipient"
 	}
 	var b bytes.Buffer
@@ -108,7 +123,15 @@ func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 		return msg, "input"
 	}
 	for _, f := range d.Files {
-		if f.Size != 0 && f.Size != int64(len(f.Data)) {
+		if estimate {
+			if f.Size < 0 || len(f.Data) > 0 {
+				return msg, "attachment"
+			}
+			if f.Size > messageLimit {
+				return msg, "mailSize"
+			}
+			msg.estimated += attachmentWireBytes(f.Size)
+		} else if f.Size != 0 && f.Size != int64(len(f.Data)) {
 			return msg, "attachment"
 		}
 		if b.Len()+4*((len(f.Data)+2)/3) > messageLimit {
@@ -130,10 +153,13 @@ func makeLetter(from string, d *outgoing, draft bool) (letter, string) {
 	}
 	// The writer has now emitted all encoded text, attachment headers,
 	// Base64 line breaks, and the closing multipart boundary.
-	if b.Len() > messageLimit {
+	msg.estimated += int64(b.Len())
+	if msg.estimated > messageLimit {
 		return msg, "mailSize"
 	}
-	msg.raw = b.Bytes()
+	if !estimate {
+		msg.raw = b.Bytes()
+	}
 	return msg, ""
 }
 
