@@ -27,3 +27,11 @@ GitHub 发布包使用上方命令构建，不附带 PublicImages.json。要复�
 - app.go 限定浏览器可调用的操作，负责认证和会话变更。transport.go 处理回环接口、请求来源和扩展消息。edge/ 下是全部页面资源。
 - mail.go 和 folders.go 负责 IMAP。reading.go 处理只读预取、当前文件夹的内存缓存与已读确认。prepared.go 负责预先解析正文和每次打开时刷新图片访问标识，sections.go 处理 IMAP 分段读取。parse.go 提取 MIME 正文和附件。render.go 过滤图文内容，pictures.go 负责受限的 HTTPS 图片获取。image_proxy.go 和 image_proxy_windows.go 处理代理选择，cached_images.go 负责短时内存缓存，public_images.go 负责只读缓存的验证和过期检查。send.go 通过 STARTTLS 发信，SMTP 确认后单独保存副本。
 - 测试只连接内存管道和本机测试服务。没有真实凭据，不向外部发送邮件。Linux 下可以运行测试和交叉编译，Windows 凭据读写和 Edge 扩展安装需在 Windows 中另行验证。
+
+## 发布新版本
+
+自动发布从下一版开始。使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.5.1`。只推送普通提交不会创建 Release。
+
+GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，检查压缩包并计算 SHA-256。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
+
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.5.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。

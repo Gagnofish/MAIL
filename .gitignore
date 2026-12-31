@@ -6,3 +6,5 @@ PublicImages.json
 *.eml
 *.mbox
 .env
+
+/dist/
