@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/danieljoos/wincred"
 	"golang.org/x/sys/windows"
@@ -113,6 +114,14 @@ func setupFavorite() error {
 	if err != nil {
 		return err
 	}
+	manifest := filepath.Join(base, favoritesFolder, nativeName)
+	k, err := registry.OpenKey(registry.CURRENT_USER, regPath, registry.QUERY_VALUE)
+	upgrade := false
+	if err == nil {
+		registered, _, _ := k.GetStringValue("")
+		k.Close()
+		upgrade = strings.EqualFold(registered, manifest)
+	}
 	file, err := installFavoriteFiles(base, exe)
 	if err != nil {
 		return err
@@ -122,6 +131,10 @@ func setupFavorite() error {
 	}
 	// Edge requires the user to approve an unpacked extension in its own UI.
 	_ = openEdge("edge://extensions/")
+	if upgrade {
+		alert("已更新本机程序和扩展，当前版本为 " + mailVersion + "。\n\n请在 edge://extensions 找到 MAIL，点一次“重新加载”，然后打开原来的收藏。登录信息已保留。\n\n如果尚未加载扩展，请选择“加载解压缩的扩展”，选中 " + filepath.Join(filepath.Dir(file), "extension") + "。")
+		return nil
+	}
 	alert("已为当前 Windows 用户准备好 MAIL。请在常用的 Edge 配置文件中完成一次设置。\n\n1. 在 edge://extensions 打开“开发人员模式”，点击“加载解压缩的扩展”。若有旧版 MAIL，请先移除旧扩展。\n\n2. 选择这个文件夹，或在选择窗口中输入下方路径。\n\n" + filepath.Join(filepath.Dir(file), "extension") + "\n\n3. 等 MAIL 自动打开，按 Ctrl+D 保存到收藏夹。以后点击该收藏即可。")
 	return nil
 }
@@ -144,6 +157,7 @@ func main() {
 				alert("已注册当前用户的本机消息入口。请在 Edge 打开 edge://extensions，启用开发人员模式，点“加载解压缩的扩展”，选中 Edge-AddOn 下的 edge 文件夹。")
 			}
 		case extensionOrigin:
+			a.updates = favoriteUpdater()
 			native(a, os.Stdin, os.Stdout)
 		}
 		return

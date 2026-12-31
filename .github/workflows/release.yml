@@ -63,8 +63,32 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  publish:
+  windows:
     needs: build
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mail-release
+          path: dist
+      - name: Check update, rollback and native messaging on Windows
+        shell: pwsh
+        run: |
+          $env:MAIL_TEST_ZIP = (Get-Item dist/*-Windows-x64.zip).FullName
+          if (!$env:MAIL_TEST_ZIP) { throw "Missing x64 download" }
+          go test -v -count=1 -run '^Test(Update|Release|Favorite)' .
+
+  publish:
+    needs: [build, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

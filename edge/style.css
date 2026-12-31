@@ -153,3 +153,25 @@ body:has(#auth[open]) .panel{visibility:hidden}
 #richArea{margin-top:20px;border-top:1px solid var(--line);padding-top:19px;min-width:0}
 #richArea iframe{border:0;display:block;width:100%;background:white;color-scheme:light}
 #actions:popover-open{max-height:calc(100dvh - 14px);overflow:auto}
+
+#openUpdates,#loginUpdates{font-size:13px;color:var(--muted);position:relative}
+#openUpdates{padding-inline:7px;gap:5px}
+#loginUpdates{height:auto;margin:8px 0 -12px}
+#openUpdates.notice::after{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent);position:absolute;right:1px;top:2px}
+#updates{width:min(396px,94vw)}
+.updateLine{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#updateVersion,#autoRow small,.source{color:var(--muted);font-size:12px;margin-top:3px;display:block}
+#autoRow{padding:15px 0;border-block:1px solid var(--line);margin-top:18px;cursor:pointer}
+#autoUpdates{appearance:none;cursor:pointer;width:40px;height:20px;padding:3px;border-radius:11px;border:1px solid var(--muted);background:var(--hover)}
+#autoUpdates::before{content:"";display:block;border-radius:50%;width:12px;height:12px;background:var(--muted)}
+#autoUpdates:checked{background:var(--accent);border-color:var(--accent)}
+#autoUpdates:checked::before{background:var(--on);transform:translateX(20px)}
+#autoUpdates:focus-visible{box-shadow:none;outline:2px solid var(--text);outline-offset:3px}
+#autoUpdates:disabled{opacity:.6;cursor:default}
+#updateMessage{line-height:1.65;overflow-wrap:anywhere}
+#updateMessage.issue{color:var(--error)}
+.updateLine.source{display:flex;flex-wrap:wrap;margin-top:9px}
+#updates .buttons{margin-top:24px}
+#updates button{min-width:85px}
+@media(max-width:660px){#openUpdates span{display:none}}
+@media(forced-colors:active){#autoUpdates{appearance:auto}}

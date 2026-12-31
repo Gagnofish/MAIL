@@ -64,7 +64,7 @@ func native(a *app, in io.Reader, out io.Writer) {
 		}
 		call, r := a.prepare(ctx, b)
 		clear(b)
-		if call != 0 && (r.checkSeen != nil || len(r.batch) > 0) {
+		if call != 0 && (r.updateWork != nil || r.checkSeen != nil || len(r.batch) > 0) {
 			select {
 			case background <- struct{}{}:
 				writers.Add(1)

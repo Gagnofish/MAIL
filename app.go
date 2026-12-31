@@ -33,6 +33,9 @@ type request struct {
 }
 
 type response struct {
+	updateWork func(context.Context) *updateStatus
+	Update     *updateStatus `json:"update,omitempty"`
+
 	cache     *imageCache
 	syncSeen  *imapTask
 	checkSeen *imapTask
@@ -87,7 +90,8 @@ type inbox interface {
 }
 
 type app struct {
-	cache *imageCache
+	updates *updater
+	cache   *imageCache
 	sync.Mutex
 	vault     vault
 	connect   func(context.Context, credential) (inbox, error)
@@ -123,6 +127,10 @@ func fail(code string) response { return response{Error: code} }
 // Serialize requests per window. Re-read the vault before every mailbox
 // operation so another instance cannot keep using a forgotten credential.
 func (a *app) handle(ctx context.Context, q request) response {
+	switch q.Op {
+	case "updateStatus", "updateAuto", "updateCheck", "updateInstall", "updateOn", "updateOff":
+		return response{updateWork: func(ctx context.Context) *updateStatus { return a.updates.run(ctx, q.Op) }}
+	}
 	if q.Op == "ping" {
 		return response{}
 	}
@@ -312,6 +320,9 @@ func (a *app) prepare(ctx context.Context, data []byte) (uint64, response) {
 	return q.Call, r
 }
 func (r response) encode(ctx context.Context) []byte {
+	if r.updateWork != nil {
+		r.Update = r.updateWork(ctx)
+	}
 	if task := r.checkSeen; task != nil {
 		select {
 		case <-ctx.Done():

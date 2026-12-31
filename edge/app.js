@@ -147,6 +147,98 @@ function showMail() {
     toast("按 Ctrl+D，把 MAIL 保存到 Edge 收藏夹。", 12000);
   }
 }
+// Updates have a separate request path. A slow GitHub connection must not
+// delay the first inbox, change the selected message, or interrupt a draft.
+let updateState, updateJob="", updateTimer, reloadPort;
+const updateTabs = extension ? new BroadcastChannel("mail-version") : null;
+if (updateTabs) updateTabs.onmessage = () => {
+  if (!updateJob && updateState?.state!=="ready") updateMail("updateStatus");
+};
+function reloadWhenIdle() {
+  if (!extension || reloadPort) return;
+  const channel = chrome.runtime.connect({name:"mail-updated"});
+  reloadPort = channel;
+  const keepAlive = setInterval(() => channel.postMessage("pending"), 20000);
+  channel.onDisconnect.addListener(() => {
+    clearInterval(keepAlive);
+    reloadPort = null;
+    void chrome.runtime.lastError;
+  });
+}
+function renderUpdate() {
+  const s = updateState || {};
+  const state = s.state;
+  const available = state === "available", ready = state === "ready";
+  const errors = {
+    disk:"无法写入更新文件。请检查剩余空间和安装目录的写入权限。",
+    repair:"安装文件不完整，请用 GitHub 最新版的“设置收藏夹.cmd”修复。",
+    invalid:"版本或文件校验未通过，已停止更新。",
+    network:"无法从 GitHub 获取更新，请稍后重试。",
+    offline:"无法连接本机程序，请重新打开 MAIL。"
+  };
+  const status = {
+    idle:s.managed ? (s.auto ? "使用 MAIL 时，每天自动检查一次。" : "自动更新已关闭，可随时手动检查。") : "当前为临时或旧版安装。运行“设置收藏夹.cmd”后可自动更新。",
+    current:"已是最新版本。",
+    busy:"另一个 MAIL 窗口正在更新，请稍后查看。",
+    available:"发现新版本 "+s.latest+"。"+(s.managed ? "" : "请从 GitHub 下载新版安装包。"),
+    ready:"已更新至 "+s.latest+"。关闭所有 MAIL 标签页后，再从收藏夹打开即可使用。"
+  };
+  const progress = {
+    updateStatus:"正在读取版本…",updateAuto:"正在检查并自动安装可用更新…",
+    updateCheck:"正在检查 GitHub 上的新版本…",updateInstall:"正在下载、校验并安装更新…",
+    updateOff:"正在保存设置…",updateOn:"正在保存设置…"
+  };
+  $("updateVersion").textContent = s.current ? "MAIL  "+s.current : "MAIL";
+  $("autoRow").hidden = !s.managed;
+  $("autoUpdates").checked = !!s.auto;
+  $("autoUpdates").disabled = !!updateJob || ready || state==="busy" || state==="repair";
+  $("updateMessage").textContent = progress[updateJob] || errors[state] || status[state] || "正在读取版本…";
+  $("updateMessage").classList.toggle("issue",!!errors[state] && !updateJob);
+  $("lastCheck").textContent = s.checked ? "上次检查 "+new Date(s.checked*1000).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false}) : "";
+  $("openUpdates").classList.toggle("notice",!!available || ready || state==="invalid" || state==="disk" || state==="repair");
+  $("openUpdates").title = ready ? "已更新至 "+s.latest : available ? "有可用更新" : "检查更新";
+  $("checkNow").hidden = ready || (available && s.managed);
+  $("installNow").hidden = !available || !s.managed;
+  $("checkNow").disabled = $("installNow").disabled = !!updateJob;
+}
+async function updateMail(op) {
+  if (updateJob) return;
+  updateJob = op;
+  renderUpdate();
+  try {
+    const {update} = await api(op);
+    if (!update) throw new Error();
+    updateState = update;
+    if (update.state==="ready" && (op==="updateAuto" || op==="updateInstall")) updateTabs?.postMessage("installed");
+    if (extension && (update.state==="ready" || update.current!==chrome.runtime.getManifest().version)) reloadWhenIdle();
+  } catch {
+    updateState = {...updateState,state:"offline"};
+  } finally {
+    updateJob = "";
+    renderUpdate();
+  }
+  if (updateState.state==="busy") {
+    clearTimeout(updateTimer);
+    updateTimer = setTimeout(()=>updateMail("updateStatus"),5000);
+  }
+}
+$("openUpdates").onclick = $("loginUpdates").onclick = () => {
+  $("updates").showModal();
+  if (!updateState || (updateState.managed && updateState.state!=="ready")) updateMail("updateStatus");
+};
+$("finishUpdate").onclick = () => $("updates").close();
+$("checkNow").onclick = () => updateMail("updateCheck");
+$("installNow").onclick = () => updateMail("updateInstall");
+$("autoUpdates").onchange = async () => {
+  const enabled = $("autoUpdates").checked;
+  await updateMail(enabled ? "updateOn" : "updateOff");
+  if (enabled && updateState.auto) updateMail("updateAuto");
+};
+function backgroundUpdate() {
+  if (!document.hidden && !updateJob && updateState?.state!=="ready") updateMail("updateAuto");
+}
+setInterval(backgroundUpdate,60*60*1000);
+
 async function startupState() {
   // Only retry the read-only probe if Edge loses its first native port.
   for (const pause of extension ? [0, 400, 1200] : [0]) {
@@ -162,6 +254,7 @@ async function start() {
     email = state.email || "";
     if (email) showMail();
     else showForm();
+    setTimeout(backgroundUpdate,1500);
   } catch { offline(); }
 }
 $("retry").onclick = start;
@@ -935,7 +1028,12 @@ setInterval(async () => {
   finally { checking = false; }
 },120000);
 setInterval(checkSession, 45000);
-document.addEventListener("visibilitychange", () => {if (!document.hidden) checkSession();});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    checkSession();
+    if (!updateState) backgroundUpdate();
+  }
+});
 window.addEventListener("pagehide", clearMail);
 window.addEventListener("pageshow", e => {if (e.persisted) start();});
 start();

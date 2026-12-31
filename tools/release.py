@@ -84,6 +84,10 @@ def main(tag):
         "适用于 Windows 10 和 11 的 iCloud 邮件客户端。\n\n"
         "Intel 和 AMD 电脑请下载 **x64**，ARM 电脑请下载 **ARM64**。完整解压后运行“设置收藏夹.cmd”。"
         "首次登录请使用 Apple App 专用密码。\n\n"
+        "**从 1.5 升级**　关闭所有 MAIL 标签页，直接运行新版“设置收藏夹.cmd”，"
+        "在 `edge://extensions` 找到 MAIL，点一次“重新加载”。保留原收藏和登录。\n\n"
+        "**从 1.6 起**　收藏夹版默认每天检查 GitHub 正式版，一起更新扩展和本机程序。"
+        "在右上角“更新”里也可关闭自动更新、手动检查和安装。\n\n"
         f"[安装步骤与隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md)\n")
 
 

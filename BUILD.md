@@ -7,7 +7,7 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.5.0 --product-version 1.5.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.6.0 --product-version 1.6.0
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -24,16 +24,18 @@ GitHub 发布包使用上方命令构建，不附带 PublicImages.json。要复�
 
 - main_windows.go 使用 Windows 凭据管理器，负责打开 Edge 及可选本机消息注册。程序没有开机自启逻辑。
 - favorites.go 安装本机程序、嵌入的扩展和本机消息清单。固定目录位于当前用户的本地应用数据目录。扩展使用 Edge 的 nativeMessaging 权限来启动程序，不写入收藏夹和 Edge 配置文件。
+- release.go 从仓库 1518874974 查询最新正式版，要求两个下载均由 GitHub Actions 上传。除 HTTPS 和固定下载地址外，还核对 API 摘要、SHA256SUMS.txt 中的 ZIP 校验值、PE 架构和扩展清单。更新依赖现有文件名及目录结构。调整扩展文件集合、权限、公钥或 CSP 前，需先发布兼容原格式的过渡版本。
+- update.go 在安装目录加跨进程锁，准备带版本号的程序，逐项替换扩展资源，最后原子替换 native-host.json。失败时使用当前程序嵌入的资源恢复。更新过程不读取 Windows 凭据、不运行压缩包内的脚本。edge/open.js 在最后一个 MAIL 标签页关闭后请求重新加载扩展。
 - app.go 限定浏览器可调用的操作，负责认证和会话变更。transport.go 处理回环接口、请求来源和扩展消息。edge/ 下是全部页面资源。
 - mail.go 和 folders.go 负责 IMAP。reading.go 处理只读预取、当前文件夹的内存缓存与已读确认。prepared.go 负责预先解析正文和每次打开时刷新图片访问标识，sections.go 处理 IMAP 分段读取。parse.go 提取 MIME 正文和附件。render.go 过滤图文内容，pictures.go 负责受限的 HTTPS 图片获取。image_proxy.go 和 image_proxy_windows.go 处理代理选择，cached_images.go 负责短时内存缓存，public_images.go 负责只读缓存的验证和过期检查。send.go 通过 STARTTLS 发信，SMTP 确认后单独保存副本。
 - 测试只连接内存管道和本机测试服务。没有真实凭据，不向外部发送邮件。Linux 下可以运行测试和交叉编译，Windows 凭据读写和 Edge 扩展安装需在 Windows 中另行验证。
 
 ## 发布新版本
 
-自动发布从下一版开始。使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.5.1`。只推送普通提交不会创建 Release。
+使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.6.1`。只推送普通提交不会创建 Release。
 
-GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，检查压缩包并计算 SHA-256。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
+GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，检查压缩包并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
-可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.5.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.6.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
 
 如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。

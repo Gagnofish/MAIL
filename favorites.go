@@ -59,6 +59,11 @@ func installFavoriteFiles(base, exe string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
+	lock, err := lockUpdate(root)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
 	if err := root.MkdirAll("extension", 0700); err != nil {
 		return "", err
 	}
@@ -69,21 +74,8 @@ func installFavoriteFiles(base, exe string) (string, error) {
 	if err = writeSetupFile(root, "MAIL.exe", binary); err != nil {
 		return "", err
 	}
-	entries, err := fs.ReadDir(assets, "edge")
-	if err != nil {
+	if err = writeExtension(root); err != nil {
 		return "", err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		file, err := assets.ReadFile("edge/" + entry.Name())
-		if err != nil {
-			return "", err
-		}
-		if err = writeSetupFile(root, filepath.Join("extension", entry.Name()), file); err != nil {
-			return "", err
-		}
 	}
 	// The read-only artwork is optional. Personal mail is never copied.
 	if data := readPublicImages(exe); data != nil && verifyCache(data, publicImagesSHA256) != nil {
@@ -98,5 +90,26 @@ func installFavoriteFiles(base, exe string) (string, error) {
 	if err = writeSetupFile(root, "native-host.json", manifest); err != nil {
 		return "", err
 	}
+	root.Remove(pendingName)
 	return filepath.Join(dir, "native-host.json"), nil
+}
+
+func writeExtension(root *os.Root) error {
+	entries, err := fs.ReadDir(assets, "edge")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		file, err := assets.ReadFile("edge/" + entry.Name())
+		if err != nil {
+			return err
+		}
+		if err = writeSetupFile(root, filepath.Join("extension", entry.Name()), file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
