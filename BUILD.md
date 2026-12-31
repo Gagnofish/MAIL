@@ -7,22 +7,22 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.6.0 --product-version 1.6.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.7.0 --product-version 1.7.0
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
 go build -buildvcs=false -trimpath -ldflags="-s -w -H=windowsgui" -o MAIL.exe .
 ```
 
-ARM64 设备将 GOARCH 设置为 arm64。go-winres 只用于生成信封图标和 Windows 资源。跳过这一步也可以构建，图标和程序清单会不同。便携模式只需生成的 MAIL.exe。收藏夹模式需要将“设置收藏夹.cmd”与 MAIL.exe 放在同一目录，运行该脚本即可执行 `MAIL.exe --setup-favorites`。安装使用编译时嵌入的 edge 目录，包括 manifest.json 和 open.js。请保持 manifest.json 中的公钥与 transport.go 中允许的扩展来源一致。Edge-AddOn 目录下的脚本仍可用于旧版手动注册和注销。
+ARM64 设备将 GOARCH 设置为 arm64。go-winres 只用于生成信封图标和 Windows 资源。跳过这一步也可以构建，图标和程序清单会不同。双击 EXE 会执行与 `--setup-favorites` 相同的首次设置。便携模式需显式指定 `--portable`。请保持 edge/manifest.json 中的公钥与 transport.go 中允许的扩展来源一致。
 
-GitHub 发布包使用上方命令构建，不附带 PublicImages.json。要复现 Windows 下载包，请将生成的 MAIL.exe、设置收藏夹.cmd、NOTICES.txt、使用说明和 Edge-AddOn 目录放入 MAIL 文件夹，再将 edge 目录整体复制到 MAIL/Edge-AddOn/edge 下。请勿在发布包中加入 native-host.json 或任何本机配置。
+由 GitHub Actions 发布的 MAIL.exe 和 MAIL-arm64.exe 都包含 edge 目录以及 NOTICES.txt。自动更新用的 ZIP 沿用 1.6 的文件结构，包含同一架构的 MAIL/MAIL.exe、MAIL/Edge-AddOn/edge 下的扩展资源、使用说明和第三方许可。1.7 起，更新 ZIP 不再包含 CMD 脚本。请勿在发布包中加入 native-host.json、PublicImages.json、updates.json 或任何本机配置。
 
 性能对照、参考文档和复测命令见 PERFORMANCE.md。
 
 ## 检查入口
 
-- main_windows.go 使用 Windows 凭据管理器，负责打开 Edge 及可选本机消息注册。程序没有开机自启逻辑。
+- main_windows.go 使用 Windows 凭据管理器，负责打开 Edge 及当前用户的本机消息注册。clipboard_windows.go 仅在首次设置时向 Windows 剪贴板写入扩展目录。程序没有开机自启逻辑。
 - favorites.go 安装本机程序、嵌入的扩展和本机消息清单。固定目录位于当前用户的本地应用数据目录。扩展使用 Edge 的 nativeMessaging 权限来启动程序，不写入收藏夹和 Edge 配置文件。
 - release.go 从仓库 1518874974 查询最新正式版，要求两个下载均由 GitHub Actions 上传。除 HTTPS 和固定下载地址外，还核对 API 摘要、SHA256SUMS.txt 中的 ZIP 校验值、PE 架构和扩展清单。更新依赖现有文件名及目录结构。调整扩展文件集合、权限、公钥或 CSP 前，需先发布兼容原格式的过渡版本。
 - update.go 在安装目录加跨进程锁，准备带版本号的程序，逐项替换扩展资源，最后原子替换 native-host.json。失败时使用当前程序嵌入的资源恢复。更新过程不读取 Windows 凭据、不运行压缩包内的脚本。edge/open.js 在最后一个 MAIL 标签页关闭后请求重新加载扩展。
@@ -32,10 +32,10 @@ GitHub 发布包使用上方命令构建，不附带 PublicImages.json。要复�
 
 ## 发布新版本
 
-使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.6.1`。只推送普通提交不会创建 Release。
+使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.7.1`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
 
-GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，检查压缩包并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
+GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，核对单文件下载与自动更新包中的程序一致并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
-可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.6.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.7.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
 
 如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。

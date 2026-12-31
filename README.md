@@ -2,7 +2,7 @@
 
 在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-**下载 1.6**　[Windows x64](https://github.com/Gagnofish/MAIL/releases/download/v1.6.0/MAIL-1.6-Windows-x64.zip) · [Windows ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.6.0/MAIL-1.6-Windows-arm64.zip) · [从 1.5 升级](#更新) · [安装步骤](#安装) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.6.0/SHA256SUMS.txt)
+**下载 1.7**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/SHA256SUMS.txt)
 
 ![MAIL 浅色模式，左侧是收件箱，右侧显示带有雪山、帆船插画的图文邮件](docs/screenshots/inbox.png)
 
@@ -10,25 +10,21 @@
 
 [查看深色模式](docs/screenshots/inbox-dark.png) · [回复与附件](#回复与附件) · [首次登录](#登录)
 
-*所有截图均为 MAIL 1.6 实际界面，使用虚构账号和示例邮件。*
+*界面截图使用虚构账号和示例邮件。*
 
 ## 安装
 
-Intel 或 AMD 电脑请选择 **x64**，搭载 Snapdragon 等 ARM 处理器的电脑请选择 **ARM64**。请下载对应的 Windows 压缩包。GitHub 自动生成的 Source code 压缩包只含源码。自行编译请看 [构建说明](BUILD.md)。
+**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.7.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已有 1.6 的用户可以直接在 MAIL 内[更新](#更新)。
 
-MAIL 是独立的非官方客户端。它从这台电脑直接连接 Apple 的邮件服务器，App 专用密码由 Windows 凭据管理器保存。程序未经商业代码签名，请从本项目的 [Releases](https://github.com/Gagnofish/MAIL/releases) 下载并核对文件。
+1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
+2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
+3. MAIL 页面打开后按 **Ctrl+D** 保存到收藏夹。以后在同一个 Edge 配置文件中点该收藏即可。若页面没有自动打开，点扩展菜单里的 MAIL 信封。
 
-### 设置一次，以后点收藏
+完成后可删除下载的 EXE。请保留 `%LOCALAPPDATA%\MAIL-iCloud` 文件夹、扩展和开发人员模式。无需管理员权限或开机自启。MAIL 不修改 Edge 的安全策略或收藏夹。
 
-1. 关闭旧版 MAIL 标签页。要保留登录，请直接关标签页，不要点“退出”。把新版完整解压，双击“设置收藏夹.cmd”。它为当前 Windows 用户准备文件，无需管理员权限。
-2. 在常用的 Edge 配置文件中打开 `edge://extensions`，打开“开发人员模式”。如果之前加载过 1.4 或更早的 MAIL 扩展，先在此处移除旧扩展。移除扩展不会清除 Windows 凭据。
-3. 点击“加载解压缩的扩展”，在文件夹选择窗口的地址栏粘贴下面这行，按回车，再点“选择文件夹”。
+**如果未能粘贴目录**，打开 `edge://extensions/`，点击“加载解压缩的扩展”，在地址栏输入 `%LOCALAPPDATA%\MAIL-iCloud\extension`，按回车后点“选择文件夹”。重新运行已配置的程序会保留剪贴板，换到新的 Edge 配置文件时也可以使用这个路径。
 
-   `%LOCALAPPDATA%\MAIL-iCloud\extension`
-
-4. MAIL 自动打开后，按 **Ctrl+D**，选“收藏夹栏”，保存为 MAIL。若页面没有自动打开，点 Edge 扩展菜单里的 MAIL 信封。请用这条收藏替换以前的 127.0.0.1 地址。
-
-设置后请保留安装目录和启用的 MAIL 扩展。原始下载包和解压目录可以移走。以后即使重新开机，也只需在同一 Windows 用户、同一 Edge 配置文件中点收藏。网络刚连上时，MAIL 会自动重试读取收件箱。正常关闭页面不影响登录。
+MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。程序未经商业代码签名，请从本项目的 [Releases](https://github.com/Gagnofish/MAIL/releases) 下载并核对文件。ZIP 文件供自动更新和源码查阅。自行编译请看[构建说明](BUILD.md)。
 
 ## 登录
 
@@ -42,7 +38,9 @@ MAIL 是独立的非官方客户端。它从这台电脑直接连接 Apple 的�
 
 ## 更新
 
-**从 1.5 升级只需手动操作这一次。** 如果之前已经用“设置收藏夹.cmd”安装，关闭所有 MAIL 标签页，保留登录和原收藏。下载并解压 1.6，运行其中的“设置收藏夹.cmd”。在自动打开的 `edge://extensions` 页面找到 MAIL，点一次“重新加载”，再打开原来的收藏。无需移除扩展或重新收藏。
+**使用 1.6 或更新的收藏夹版**，正常打开 MAIL 即可自动检查。想立即升级，可以点右上角“更新” → “检查更新” → “立即更新”。更新完成后，正常关闭所有 MAIL 标签页，再点原收藏即可。保留已有登录，无需重装扩展。
+
+**从 1.5 升级**，直接关闭所有 MAIL 标签页，不要点“退出”。双击本页上方对应的 EXE，在 `edge://extensions` 找到 MAIL，点一次“重新加载”。原收藏和 Windows 凭据仍然有效。
 
 ![MAIL 软件更新窗口，显示当前版本、自动更新开关、上次检查时间和检查更新按钮](docs/screenshots/updates.png)
 
@@ -50,13 +48,13 @@ MAIL 是独立的非官方客户端。它从这台电脑直接连接 Apple 的�
 - 收藏夹版默认开启自动更新。使用 MAIL 时，每天在后台检查一次 GitHub 正式版，有新版就一起下载、校验并安装本机程序和扩展。不会自动关闭窗口。正常关掉全部 MAIL 标签页后，再点原收藏即可使用新版。
 - 关闭自动更新后，点“检查更新”只会查询版本。发现新版后，再点“立即更新”可一次安装两个部分。便携模式和旧版手动注册只支持查版本，要启用自动安装，请按上方步骤设置收藏夹。
 - 更新只访问本仓库的 GitHub Releases 和 GitHub 下载服务。GitHub 会收到正常下载请求，包括 IP 地址。MAIL 不发送邮箱、密码、邮件内容或浏览器 Cookie。更新设置与检查时间保存在安装目录的 `updates.json`，更新不会修改 Windows 凭据。
-- 更新程序检查发布来源、SHA-256、处理器架构和扩展身份。更新信任本 GitHub 仓库和发布流程，校验值并非独立的数字签名。若无法连接 GitHub，收发邮件仍可用。需要修复时，请使用最新包重复本节第一步。
+- 更新程序检查发布来源、SHA-256、处理器架构和扩展身份。更新信任本 GitHub 仓库和发布流程，校验值并非独立的数字签名。若无法连接 GitHub，收发邮件仍可用。需要修复时，请关闭所有 MAIL 标签页，再双击下载的最新版程序。
 
 ## 收藏夹入口
 
 - 固定页面是 `chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html`，地址中没有密码或登录令牌。此入口只在安装并启用了 MAIL 的 Edge 配置文件中有效。收藏同步到另一台电脑后，需要在那台电脑上单独设置。
 - Edge 通过本机消息按需启动 MAIL.exe，页面与本机程序通过私有管道通信。此模式不监听本地端口。扩展只申请 nativeMessaging 权限，不读取收藏夹。MAIL 不修改开机启动项或浏览器安全策略。Edge 可能提示你检查开发人员模式扩展。
-- 若设备策略禁止加载解压缩的扩展，可双击 MAIL.exe 使用便携模式。每次启动都会生成临时的 127.0.0.1 地址和令牌，该模式要手动启动程序。请勿直接打开包内的 HTML 文件。
+- 如需临时使用便携模式，可以在命令行运行 `MAIL.exe --portable`。每次启动都会生成临时的 127.0.0.1 地址和令牌，该模式要手动启动程序。请勿直接打开包内的 HTML 文件。
 
 ## 收件与阅读
 
@@ -94,13 +92,11 @@ MAIL 是独立的非官方客户端。它从这台电脑直接连接 Apple 的�
 
 - 只建议在个人电脑上使用。MAIL 每次记住一个账户。Windows 按当前用户保存凭据，同一 Windows 账户下的程序可能读取它。离开电脑时请锁屏。能读取网页内容的浏览器扩展也可能看到邮件。
 - 程序经加密连接访问 `imap.mail.me.com:993` 和 `smtp.mail.me.com:587`。发信强制先建立 STARTTLS。邮件不经过第三方邮箱网站。邮件图片的请求不携带 iCloud 凭据或 Edge 的 Cookie。
-- 便携模式仅监听 IPv4 本机回环地址。页面通过随机令牌调用本机程序，浏览器会话存储只保存临时访问令牌。首次验证时专用密码会经过 Edge 的 MAIL 登录窗口，本机程序验证成功后存入 Windows 凭据管理器。MAIL 在提交后清空密码框，不将密码写入网页存储。如果 Edge 提示保存，建议选择不保存。可读取 MAIL 页面的扩展也可能读取密码，请只启用可信扩展。标签页停止联系约三分钟后，空闲的本机进程退出。Edge 休眠标签页可能导致连接关闭，重新双击程序即可。
+- 便携模式仅监听 IPv4 本机回环地址。页面通过随机令牌调用本机程序，浏览器会话存储只保存临时访问令牌。首次验证时专用密码会经过 Edge 的 MAIL 登录窗口，本机程序验证成功后存入 Windows 凭据管理器。MAIL 在提交后清空密码框，不将密码写入网页存储。如果 Edge 提示保存，建议选择不保存。可读取 MAIL 页面的扩展也可能读取密码，请只启用可信扩展。标签页停止联系约三分钟后，空闲的本机进程退出。Edge 休眠标签页可能导致连接关闭，重新以 `--portable` 启动即可。
 
 ## 卸载
 
-如果要删除登录信息，请先在 MAIL 中点“退出”。在 Edge 中移除 MAIL 扩展和收藏，运行压缩包里的 `Edge-AddOn\Remove-Edge.cmd`，再删除 `%LOCALAPPDATA%\MAIL-iCloud` 文件夹。脚本只会移除当前用户的 `Software\Microsoft\Edge\NativeMessagingHosts\local.icloud.mail` 注册项。
-
-压缩包中的 `Edge-AddOn\Add-Edge.cmd` 为旧版手动注册方式保留。使用“设置收藏夹.cmd”后无需再运行它，否则会把本机程序路径改回下载目录。
+如果要删除登录信息，请先在 MAIL 中点“退出”。关闭所有 MAIL 标签页，在 Edge 中移除 MAIL 扩展和收藏。按 Win+R，在“运行”中输入 `"%LOCALAPPDATA%\MAIL-iCloud\MAIL.exe" --remove-edge`，确认注销后删除 `%LOCALAPPDATA%\MAIL-iCloud` 文件夹。注销只会移除当前用户的本机消息注册项。
 
 ## 参考
 
