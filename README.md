@@ -1,16 +1,24 @@
-# MAIL 1.5
+# MAIL
 
-在 Windows 10 / 11 的 Microsoft Edge 中收发 iCloud 邮件。使用收藏夹入口时，电脑重启后，打开常用的 Edge，点一下收藏的 MAIL 就能进入收件箱。无需手动运行 EXE，也不需要设置开机自启。
+在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-## 下载
+**下载 1.5**　[Windows x64](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/MAIL-1.5-Windows-x64.zip) · [Windows ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/MAIL-1.5-Windows-arm64.zip) · [安装步骤](#安装) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/SHA256SUMS.txt)
 
-[Windows x64](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/MAIL-1.5-Windows-x64.zip) · [Windows ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/MAIL-1.5-Windows-arm64.zip) · [SHA-256 校验文件](https://github.com/Gagnofish/MAIL/releases/download/v1.5.0/SHA256SUMS.txt)
+![MAIL 浅色模式，左侧是收件箱，右侧显示带有雪山、帆船插画的图文邮件](docs/screenshots/inbox.png)
 
-使用 Intel 或 AMD 处理器的电脑请选择 **x64**，使用 Snapdragon 等 ARM 处理器的电脑请选择 **ARM64**。请下载对应的 Windows 压缩包。GitHub 自动生成的 Source code 压缩包只含源码。自行编译请看 [构建说明](BUILD.md)。
+界面跟随系统切换浅色和深色主题。左边的蓝点表示未读，星标表示已标记。点开邮件后，正文在右侧展开，已读状态同步到 iCloud。邮件里的图片、背景色和排版会尽量保留。
 
-MAIL 是独立的非官方客户端。Apple App 专用密码由 Windows 凭据管理器保存。程序未经商业代码签名，请从本项目的 [Releases](https://github.com/Gagnofish/MAIL/releases) 下载，核对文件后使用。
+[查看深色模式](docs/screenshots/inbox-dark.png) · [回复与附件](#回复与附件) · [首次登录](#登录)
 
-## 设置一次，以后点收藏
+*所有截图均为 MAIL 1.5 实际界面，使用虚构账号和示例邮件。*
+
+## 安装
+
+Intel 或 AMD 电脑请选择 **x64**，搭载 Snapdragon 等 ARM 处理器的电脑请选择 **ARM64**。请下载对应的 Windows 压缩包。GitHub 自动生成的 Source code 压缩包只含源码。自行编译请看 [构建说明](BUILD.md)。
+
+MAIL 是独立的非官方客户端。它从这台电脑直接连接 Apple 的邮件服务器，App 专用密码由 Windows 凭据管理器保存。程序未经商业代码签名，请从本项目的 [Releases](https://github.com/Gagnofish/MAIL/releases) 下载并核对文件。
+
+### 设置一次，以后点收藏
 
 1. 关闭旧版 MAIL 标签页。要保留登录，请直接关标签页，不要点“退出”。把新版完整解压，双击“设置收藏夹.cmd”。它为当前 Windows 用户准备文件，无需管理员权限。
 2. 在常用的 Edge 配置文件中打开 `edge://extensions`，打开“开发人员模式”。如果之前加载过 1.4 或更早的 MAIL 扩展，先在此处移除旧扩展。移除扩展不会清除 Windows 凭据。
@@ -24,11 +32,13 @@ MAIL 是独立的非官方客户端。Apple App 专用密码由 Windows 凭据�
 
 ## 登录
 
-同一 Windows 用户可沿用旧版保存在 Windows 凭据管理器里的凭据。只有首次使用、主动退出、删除凭据或专用密码失效时，才需要重新验证。修改或重置 Apple 账户密码会撤销已有的 App 专用密码。
+首次使用时，输入 iCloud 主要邮件地址，点击“登录”。在弹出的窗口中核对邮箱，粘贴 Apple 生成的 App 专用密码，保留连字符。支持已开通 iCloud 邮件的 @icloud.com、@me.com 和 @mac.com 地址。
 
-首次使用时，输入 iCloud 主要邮件地址，点“登录”。支持 @icloud.com、@me.com 和 @mac.com。请先开通 iCloud 邮件。在 MAIL 网页内的“App 专用密码”窗口中核对邮箱，粘贴专用密码，保留连字符。**不要填写 Apple 账户主密码，不要在邮件正文里填写任何密码。**
+![网页内的 App 专用密码窗口，可核对邮箱并前往 Apple 生成专用密码](docs/screenshots/signin.png)
 
-还没有专用密码时，先为 Apple 账户开启双重认证，再访问 [Apple 账户](https://account.apple.com/)，在“登录和安全”中打开“App 专用密码”，给 MAIL 单独生成一个。MAIL 通过 IMAP 和 SMTP 访问邮件，无法维持 iCloud.com 网站的登录状态。
+**请勿输入 Apple 账户主密码。** 还没有专用密码时，先开启双重认证，再访问 [Apple 账户](https://account.apple.com/)，在“登录和安全”中打开“App 专用密码”，给 MAIL 单独生成一个。
+
+日常使用时直接关掉标签页即可。下次打开 MAIL，同一 Windows 用户可以沿用已保存的凭据。主动退出、删除凭据或专用密码失效时需要重新验证。修改或重置 Apple 账户密码会撤销已有的 App 专用密码。MAIL 的登录状态与 iCloud.com 网站相互独立。
 
 ## 收藏夹入口和更新
 
@@ -37,15 +47,22 @@ MAIL 是独立的非官方客户端。Apple App 专用密码由 Windows 凭据�
 - 更新已安装在固定目录的 1.5 版本时，请关闭所有 MAIL 标签页，运行新版“设置收藏夹.cmd”，再到 `edge://extensions` 重新加载 MAIL。原收藏可以保留。若提示找不到本机程序，可用同样的步骤修复。
 - 若设备策略禁止加载解压缩的扩展，可双击 MAIL.exe 使用便携模式。每次启动都会生成临时的 127.0.0.1 地址和令牌，该模式要手动启动程序。请勿直接打开包内的 HTML 文件。
 
-## 收发邮件
+## 收件与阅读
 
 - 点“收件箱”旁的箭头切换文件夹。只列出服务器返回的可选文件夹。放大镜可按发件人或主题搜索，也能筛选未读和已标记邮件。点刷新可立即收信。收件箱第一页在前台且位于顶部时，每两分钟检查一次新邮件。
 - 打开邮件后自动向 iCloud 同步已读状态。列表、搜索和单独的附件请求不会改变已读状态。点“•••”可切换纯文本与图文显示、手动标为未读或已读、加旗标、移动、归档或移到废纸篓。可用选项随服务器能力和当前文件夹变化。没有永久删除功能。
+- 打开时优先显示原始图文排版，包括内嵌图片、表格、颜色和背景图。邮件在禁止执行脚本和提交表单的独立框架内显示。转发、草稿和写信仍使用纯文本。部分特殊样式、外部字体、交互内容及超大图片可能与 Apple 官方客户端有差异。
+- **打开邮件时会自动加载外部图片和背景图。** 本机程序通过 HTTPS 获取图片。对方可能看到你的 IP 地址和打开时间，带唯一标识的图片可以用于跟踪阅读。MAIL 不提供 Apple 邮件隐私保护的中继功能。只支持可通过公共 HTTPS 地址取得的图片，单张外部图片上限 6 MiB。
+
+## 回复与附件
+
+点击“回复”，MAIL 会自动填好收件人和主题。原邮件留在窗口后方，写完可以直接发送，也可以点“存为新草稿”稍后再发。
+
+![深色模式下的写邮件窗口，已附上湖畔码头图片，右下角可存为新草稿或发送](docs/screenshots/reply.png)
+
 - 点“写邮件”输入收件人、主题、正文。多个地址用逗号分隔。可展开抄送和密送、添加附件。仅在点击“发送”后发信。请核对收件人，尤其是回复、回复全部或转发时。转发包含列出的附件，可逐个移除。
 - 可以手动“存为新草稿”。从草稿打开“用作新邮件”会保留原草稿。没有后台自动保存。发信使用登录的主要邮箱地址。发送成功后尝试在服务器的“已发送”中保留一份副本。若提示发送结果不确定，先检查“已发送”，避免重复投递。
 - 附件每次最多发送 10 个，合计 10 MiB。点击附件才会下载到本机，单个上限 10 MiB。不要打开来源不明的文件。按整封读取时最多读取前 16 MiB，纯文本显示约 135 KB。过大的邮件可能只显示部分正文，缺少附件和转发选项。
-- 打开时优先显示原始图文排版，包括内嵌图片、表格、颜色和背景图。邮件在禁止执行脚本和提交表单的独立框架内显示。转发、草稿和写信仍使用纯文本。部分特殊样式、外部字体、交互内容及超大图片可能与 Apple 官方客户端有差异。
-- **打开邮件时会自动加载外部图片和背景图。** 本机程序通过 HTTPS 获取图片。对方可能看到你的 IP 地址和打开时间，带唯一标识的图片可以用于跟踪阅读。MAIL 不提供 Apple 邮件隐私保护的中继功能。只支持可通过公共 HTTPS 地址取得的图片，单张外部图片上限 6 MiB。
 
 ## 打开速度与隐私
 
