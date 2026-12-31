@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -96,5 +98,50 @@ func TestFavoriteSetup(t *testing.T) {
 	}
 	if _, err := installFavoriteFiles("relative", exe); err == nil {
 		t.Fatal("relative path accepted")
+	}
+}
+
+func TestFavoriteGuide(t *testing.T) {
+	dir := `C:\Users\本机 用户\AppData\Local\MAIL-iCloud\extension`
+	for _, copied := range []bool{true, false} {
+		for _, opened := range []bool{true, false} {
+			title, body := firstSetupGuide(dir, copied, opened)
+			if strings.Contains(title, "已复制") != copied ||
+				strings.Contains(body, "Ctrl+V") != copied ||
+				strings.Contains(body, dir) == copied ||
+				strings.Contains(body, "edge://extensions") == opened ||
+				!strings.Contains(body, "Ctrl+D") || !strings.Contains(body, "加载解压缩的扩展") {
+				t.Fatalf("unexpected setup guide: %s %s", title, body)
+			}
+		}
+	}
+}
+
+func TestFavoritePreservesNewerVersion(t *testing.T) {
+	base := t.TempDir()
+	exe := filepath.Join(base, "MAIL.exe")
+	if err := os.WriteFile(exe, []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path, err := installFavoriteFiles(base, exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	manifest := filepath.Join(dir, "extension", "manifest.json")
+	if err := os.WriteFile(manifest, []byte(`{"version":"65.0.1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("older"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = installFavoriteFiles(base, exe); !errors.Is(err, errOlderDownload) {
+		t.Fatal(err)
+	}
+	if binary, err := os.ReadFile(filepath.Join(dir, "MAIL.exe")); err != nil || string(binary) != "current" {
+		t.Fatal("existing binary changed")
+	}
+	if m, err := os.ReadFile(manifest); err != nil || manifestVersion(m) != "65.0.1" {
+		t.Fatal("existing extension changed")
 	}
 }

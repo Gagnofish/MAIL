@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unsafe"
 
 	"github.com/danieljoos/wincred"
 	"golang.org/x/sys/windows"
@@ -105,6 +106,21 @@ func registerManifest(file string) error {
 	return k.SetStringValue("", file)
 }
 
+// Use the themed Windows dialog when common controls v6 are available.
+func setupNotice(title, body string) {
+	dialog := windows.NewLazySystemDLL("comctl32.dll").NewProc("TaskDialog")
+	if dialog.Find() == nil {
+		const closeButton = 0x20
+		result, _, _ := dialog.Call(0, 0,
+			uintptr(unsafe.Pointer(wide("MAIL"))), uintptr(unsafe.Pointer(wide(title))),
+			uintptr(unsafe.Pointer(wide(body))), closeButton, 0, 0)
+		if result == 0 {
+			return
+		}
+	}
+	alert(title + "\n\n" + body)
+}
+
 func setupFavorite() error {
 	base, err := os.UserCacheDir()
 	if err != nil {
@@ -114,14 +130,15 @@ func setupFavorite() error {
 	if err != nil {
 		return err
 	}
-	manifest := filepath.Join(base, favoritesFolder, nativeName)
-	k, err := registry.OpenKey(registry.CURRENT_USER, regPath, registry.QUERY_VALUE)
-	upgrade := false
-	if err == nil {
-		registered, _, _ := k.GetStringValue("")
+	dir := filepath.Join(base, favoritesFolder)
+	manifest := filepath.Join(dir, nativeName)
+	registered := ""
+	if k, err := registry.OpenKey(registry.CURRENT_USER, regPath, registry.QUERY_VALUE); err == nil {
+		registered, _, _ = k.GetStringValue("")
 		k.Close()
-		upgrade = strings.EqualFold(registered, manifest)
 	}
+	previous, _ := os.ReadFile(filepath.Join(dir, "extension", "manifest.json"))
+	existing := strings.EqualFold(registered, manifest) && manifestVersion(previous) != ""
 	file, err := installFavoriteFiles(base, exe)
 	if err != nil {
 		return err
@@ -129,40 +146,57 @@ func setupFavorite() error {
 	if err = registerManifest(file); err != nil {
 		return err
 	}
-	// Edge requires the user to approve an unpacked extension in its own UI.
-	_ = openEdge("edge://extensions/")
-	if upgrade {
-		alert("已更新本机程序和扩展，当前版本为 " + mailVersion + "。\n\n请在 edge://extensions 找到 MAIL，点一次“重新加载”，然后打开原来的收藏。登录信息已保留。\n\n如果尚未加载扩展，请选择“加载解压缩的扩展”，选中 " + filepath.Join(filepath.Dir(file), "extension") + "。")
+
+	path := filepath.Join(dir, "extension")
+	const settings = "edge://extensions/"
+	if existing {
+		// Do not overwrite the clipboard on upgrades or repair. Registration
+		// is per Windows user, extension loading is per Edge profile.
+		body := "打开原来的 MAIL 收藏即可。"
+		if newer("1.6.0", manifestVersion(previous)) {
+			_ = openEdge(settings)
+			body = "请在 edge://extensions 找到 MAIL，点一次“重新加载”，再打开原收藏。"
+		}
+		setupNotice("MAIL "+mailVersion+" 已就绪", body+"无需移除扩展或重新收藏。\n\n如果当前 Edge 还没有 MAIL，请在 edge://extensions 开启“开发人员模式”，点“加载解压缩的扩展”，选择以下目录。\n\n"+path)
 		return nil
 	}
-	alert("已为当前 Windows 用户准备好 MAIL。请在常用的 Edge 配置文件中完成一次设置。\n\n1. 在 edge://extensions 打开“开发人员模式”，点击“加载解压缩的扩展”。若有旧版 MAIL，请先移除旧扩展。\n\n2. 选择这个文件夹，或在选择窗口中输入下方路径。\n\n" + filepath.Join(filepath.Dir(file), "extension") + "\n\n3. 等 MAIL 自动打开，按 Ctrl+D 保存到收藏夹。以后点击该收藏即可。")
+
+	copied := copyDirectory(path)
+	opened := openEdge(settings) == nil
+	title, body := firstSetupGuide(path, copied, opened)
+	setupNotice(title, body)
 	return nil
 }
 
 func main() {
-	a := &app{vault: windowsVault{}, connect: connect}
+	arg := ""
 	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "--setup-favorites":
-			if err := setupFavorite(); err != nil {
-				alert("无法完成设置。请关闭所有 MAIL 标签页，将压缩包完整解压后重试，并确认当前用户可写入本地应用数据目录。")
-			}
-		case "--install-edge", "--remove-edge":
-			remove := os.Args[1] == "--remove-edge"
-			if err := register(remove); err != nil {
-				alert("操作失败。请确认已完整解压到自己的可写文件夹，且 Edge 策略允许本机消息。")
-			} else if remove {
-				alert("已注销 Edge 本机消息入口。请在 edge://extensions 中移除 MAIL。已记住的凭据需在 MAIL 中单独移除。")
-			} else {
-				alert("已注册当前用户的本机消息入口。请在 Edge 打开 edge://extensions，启用开发人员模式，点“加载解压缩的扩展”，选中 Edge-AddOn 下的 edge 文件夹。")
-			}
-		case extensionOrigin:
-			a.updates = favoriteUpdater()
-			native(a, os.Stdin, os.Stdout)
-		}
-		return
+		arg = os.Args[1]
 	}
-	if err := portable(a, openEdge); err != nil {
-		alert("无法打开本机邮箱。请确认已安装 Microsoft Edge，并允许本机回环连接。")
+	switch arg {
+	case "", "--setup-favorites":
+		err := setupFavorite()
+		if errors.Is(err, errOlderDownload) {
+			setupNotice("已保留较新版本", "请从 Edge 收藏夹打开 MAIL。需要修复时请下载最新版本。")
+		} else if err != nil {
+			alert("无法完成设置。请关闭所有 MAIL 标签页，再双击下载的程序，并确认当前用户可写入本地应用数据目录。")
+		}
+	case "--install-edge", "--remove-edge":
+		remove := arg == "--remove-edge"
+		if err := register(remove); err != nil {
+			alert("操作失败。请确认当前用户拥有目录写入权限，且 Edge 策略允许本机消息。")
+		} else if remove {
+			alert("已注销 Edge 本机消息入口。请在 edge://extensions 中移除 MAIL。已记住的凭据需在 MAIL 中单独移除。")
+		} else {
+			alert("已注册当前用户的本机消息入口。请在 Edge 打开 edge://extensions，启用开发人员模式，点“加载解压缩的扩展”，选中 Edge-AddOn 下的 edge 文件夹。")
+		}
+	case extensionOrigin:
+		a := &app{vault: windowsVault{}, connect: connect, updates: favoriteUpdater()}
+		native(a, os.Stdin, os.Stdout)
+	case "--portable":
+		a := &app{vault: windowsVault{}, connect: connect}
+		if err := portable(a, openEdge); err != nil {
+			alert("无法打开本机邮箱。请确认已安装 Microsoft Edge，并允许本机回环连接。")
+		}
 	}
 }

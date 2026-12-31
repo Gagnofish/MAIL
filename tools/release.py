@@ -26,6 +26,7 @@ def require(condition, error):
 def main(tag):
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag), "Expected vMAJOR.MINOR.PATCH")
     version = tag[1:]
+    standalone = tuple(map(int, version.split("."))) >= (1, 7, 0)
     manifest = json.loads(Path("edge/manifest.json").read_text())
     require(manifest["version"] == version, "Extension version and tag disagree")
     require(output("git", "rev-parse", "HEAD") == output("git", "rev-parse", f"refs/tags/{tag}^{{commit}}"),
@@ -64,30 +65,44 @@ def main(tag):
             pe = struct.unpack_from("<I", data, 60)[0]
             require(data[:2] == b"MZ" and data[pe:pe+4] == b"PE\0\0" and
                     struct.unpack_from("<H", data, pe+4)[0] == machine, f"Incorrect Windows target {cpu}")
+            if standalone:
+                direct = out / ("MAIL.exe" if cpu == "x64" else "MAIL-arm64.exe")
+                direct.write_bytes(data)
             with ZipFile(filename, "w", ZIP_DEFLATED, compresslevel=9) as z:
                 z.write(exe, "MAIL/MAIL.exe")
                 z.writestr("MAIL/使用说明.txt", instructions)
                 for f in files:
-                    if f in ("设置收藏夹.cmd", "NOTICES.txt") or f.startswith("Edge-AddOn/"):
+                    if f == "NOTICES.txt" or (not standalone and
+                            (f == "设置收藏夹.cmd" or f.startswith("Edge-AddOn/"))):
                         z.write(f, "MAIL/" + f)
                     elif f.startswith("edge/"):
                         z.write(f, "MAIL/Edge-AddOn/" + f)
+            if standalone:
+                with ZipFile(filename) as z:
+                    require(z.read("MAIL/MAIL.exe") == direct.read_bytes(), "EXE and updater differ")
+                    require(not any(n.endswith(".cmd") for n in z.namelist()), "Unexpected script in update")
     require(not output("git", "status", "--porcelain", "--untracked-files=no"), "Build modified source files")
     hashes = []
-    for path in sorted(out.glob("*.zip")):
-        with ZipFile(path) as z:
-            require(z.testzip() is None, "ZIP integrity failure")
-            require(b"--setup-favorites" in z.read("MAIL/设置收藏夹.cmd"), "Missing setup launcher")
+    if standalone:
+        require(len(list(out.glob("*.exe"))) == 2, "Missing standalone program")
+    for path in sorted(out.iterdir()):
+        if path.suffix == ".zip":
+            with ZipFile(path) as z:
+                require(z.testzip() is None, "ZIP integrity failure")
         hashes.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
     (out / "SHA256SUMS.txt").write_text("".join(hashes))
+    if not standalone:
+        return  # Historical draft uploads keep their existing release notes.
     (out / "RELEASE.md").write_text(
-        "适用于 Windows 10 和 11 的 iCloud 邮件客户端。\n\n"
-        "Intel 和 AMD 电脑请下载 **x64**，ARM 电脑请下载 **ARM64**。完整解压后运行“设置收藏夹.cmd”。"
-        "首次登录请使用 Apple App 专用密码。\n\n"
-        "**从 1.5 升级**　关闭所有 MAIL 标签页，直接运行新版“设置收藏夹.cmd”，"
-        "在 `edge://extensions` 找到 MAIL，点一次“重新加载”。保留原收藏和登录。\n\n"
-        "**从 1.6 起**　收藏夹版默认每天检查 GitHub 正式版，一起更新扩展和本机程序。"
-        "在右上角“更新”里也可关闭自动更新、手动检查和安装。\n\n"
+        "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
+        f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"
+        f" · [MAIL-arm64.exe（ARM64）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL-arm64.exe)\n\n"
+        "1. 双击下载的程序。首次设置会将扩展目录复制到剪贴板，并打开 Edge 扩展页。\n"
+        "2. 开启“开发人员模式”，点击“加载解压缩的扩展”。在“文件夹”框按 Ctrl+V，点“选择文件夹”。\n"
+        "3. MAIL 打开后按 Ctrl+D 收藏。以后直接点收藏即可，无需开机自启。\n\n"
+        "**已在使用 1.6**　可以在 MAIL 右上角点“更新”，或等待自动更新。无需重新加载扩展、登录或收藏。"
+        "如果使用 1.5，请关闭 MAIL 标签页，双击新版程序，再在扩展页点一次“重新加载”。\n\n"
+        "ZIP 文件供自动更新和源码查阅。程序未经商业代码签名，请核对 SHA256SUMS.txt。\n\n"
         f"[安装步骤与隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md)\n")
 
 

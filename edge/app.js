@@ -126,8 +126,8 @@ function offline(message) {
   $("login").hidden = true;
   $("unavailable").hidden = false;
   $("reason").textContent = message || (extension ?
-    "无法连接本机程序。请关闭 MAIL 标签页，重新运行“设置收藏夹.cmd”，再打开收藏的 MAIL。" :
-    "这是临时页面。请双击 MAIL.exe 重新打开。要从收藏夹启动，请先运行“设置收藏夹.cmd”。");
+    "无法连接本机程序。请关闭 MAIL 标签页，双击从 GitHub 下载的最新版 MAIL 程序，再打开收藏的 MAIL。" :
+    "这是临时页面。请用 --portable 重新打开，或双击下载的 MAIL 程序设置收藏夹。");
 }
 function loginStatus(value, pending = false) {
   $("loginInfo").hidden = !value;
@@ -171,16 +171,16 @@ function renderUpdate() {
   const available = state === "available", ready = state === "ready";
   const errors = {
     disk:"无法写入更新文件。请检查剩余空间和安装目录的写入权限。",
-    repair:"安装文件不完整，请用 GitHub 最新版的“设置收藏夹.cmd”修复。",
+    repair:"安装文件不完整，请双击从 GitHub 下载的最新版 MAIL 程序修复。",
     invalid:"版本或文件校验未通过，已停止更新。",
     network:"无法从 GitHub 获取更新，请稍后重试。",
     offline:"无法连接本机程序，请重新打开 MAIL。"
   };
   const status = {
-    idle:s.managed ? (s.auto ? "使用 MAIL 时，每天自动检查一次。" : "自动更新已关闭，可随时手动检查。") : "当前为临时或旧版安装。运行“设置收藏夹.cmd”后可自动更新。",
+    idle:s.managed ? (s.auto ? "使用 MAIL 时，每天自动检查一次。" : "自动更新已关闭，可随时手动检查。") : "当前为临时或旧版安装。双击下载的 MAIL 程序完成设置后可自动更新。",
     current:"已是最新版本。",
     busy:"另一个 MAIL 窗口正在更新，请稍后查看。",
-    available:"发现新版本 "+s.latest+"。"+(s.managed ? "" : "请从 GitHub 下载新版安装包。"),
+    available:"发现新版本 "+s.latest+"。"+(s.managed ? "" : "请从 GitHub 下载新版程序。"),
     ready:"已更新至 "+s.latest+"。关闭所有 MAIL 标签页后，再从收藏夹打开即可使用。"
   };
   const progress = {

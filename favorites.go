@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -14,6 +15,8 @@ import (
 // contain a token, mailbox address, or the port of a portable session.
 const favoritesFolder = "MAIL-iCloud"
 const favoriteURL = extensionOrigin + "index.html"
+
+var errOlderDownload = errors.New("newer version already installed")
 
 func nativeManifest(path string) ([]byte, error) {
 	return json.MarshalIndent(map[string]any{
@@ -64,11 +67,22 @@ func installFavoriteFiles(base, exe string) (string, error) {
 		return "", err
 	}
 	defer lock.Close()
+	// Running a saved download must not roll back a later automatic update.
+	if installed, err := root.ReadFile("extension/manifest.json"); err == nil && newer(manifestVersion(installed), mailVersion) {
+		return "", errOlderDownload
+	}
 	if err := root.MkdirAll("extension", 0700); err != nil {
 		return "", err
 	}
 	binary, err := os.ReadFile(exe)
 	if err != nil {
+		return "", err
+	}
+	notices, err := assets.ReadFile("NOTICES.txt")
+	if err != nil {
+		return "", err
+	}
+	if err = writeSetupFile(root, "NOTICES.txt", notices); err != nil {
 		return "", err
 	}
 	if err = writeSetupFile(root, "MAIL.exe", binary); err != nil {
@@ -112,4 +126,18 @@ func writeExtension(root *os.Root) error {
 		}
 	}
 	return nil
+}
+
+func firstSetupGuide(path string, copied, opened bool) (string, string) {
+	title := "已复制 MAIL 扩展目录"
+	where := "在 Edge 扩展页"
+	if !opened {
+		where = "请在 Edge 地址栏输入 edge://extensions 并回车，然后"
+	}
+	step := "在“文件夹”框按 Ctrl+V，点“选择文件夹”。"
+	if !copied {
+		title = "请在 Edge 加载 MAIL"
+		step = "未能复制目录。请在文件夹选择窗口输入以下路径。\n\n" + path
+	}
+	return title, "1. " + where + "开启“开发人员模式”，点“加载解压缩的扩展”。\n\n2. " + step + "\n\n3. MAIL 打开后，按 Ctrl+D 保存到收藏夹。"
 }

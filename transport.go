@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-//go:embed edge/index.html edge/app.js edge/style.css edge/*.svg edge/*.png edge/manifest.json edge/open.js
+//go:embed NOTICES.txt edge/index.html edge/app.js edge/style.css edge/*.svg edge/*.png edge/manifest.json edge/open.js
 var assets embed.FS
 
 const (

@@ -1,1 +1,7 @@
 *.cmd text eol=crlf
+edge/*.html text eol=lf
+edge/*.css text eol=lf
+edge/*.js text eol=lf
+edge/*.json text eol=lf
+edge/*.svg text eol=lf
+edge/*.png binary

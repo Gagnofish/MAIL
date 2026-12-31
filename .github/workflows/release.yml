@@ -2,6 +2,7 @@ name: Publish MAIL
 
 on:
   push:
+    branches: [main]
     tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
@@ -21,10 +22,32 @@ env:
   VERSION_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  check-setup:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Smoke test the standalone program before tagging
+        shell: pwsh
+        run: |
+          go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64 --manifest gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          go build -trimpath -buildvcs=false -ldflags="-s -w -H=windowsgui" -o dist/MAIL.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/check-first-run.ps1
+
   build:
     if: >-
       github.repository == 'Gagnofish/MAIL' &&
-      ((github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.event.created && !github.event.deleted) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -86,6 +109,10 @@ jobs:
           $env:MAIL_TEST_ZIP = (Get-Item dist/*-Windows-x64.zip).FullName
           if (!$env:MAIL_TEST_ZIP) { throw "Missing x64 download" }
           go test -v -count=1 -run '^Test(Update|Release|Favorite)' .
+      - name: Verify first launch of the standalone download
+        if: ${{ hashFiles('dist/MAIL.exe') != '' }}
+        shell: pwsh
+        run: ./tools/check-first-run.ps1
 
   publish:
     needs: [build, windows]
@@ -109,12 +136,14 @@ jobs:
           set -euo pipefail
           [[ "$VERSION_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION_TAG" --jq .sha)" = "$EXPECTED_SHA"
+          assets=(dist/*.zip dist/SHA256SUMS.txt)
+          if [[ -f dist/MAIL.exe ]]; then assets+=(dist/MAIL.exe dist/MAIL-arm64.exe); fi
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             gh release view "$VERSION_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets |
               jq -e '.isDraft and (.assets | length == 0)'
-            gh release upload "$VERSION_TAG" --repo "$GITHUB_REPOSITORY" dist/*.zip dist/SHA256SUMS.txt
+            gh release upload "$VERSION_TAG" --repo "$GITHUB_REPOSITORY" "${assets[@]}"
           else
             gh release create "$VERSION_TAG" --verify-tag --repo "$GITHUB_REPOSITORY" \
               --title "MAIL ${VERSION_TAG#v}" --notes-file dist/RELEASE.md \
-              dist/*.zip dist/SHA256SUMS.txt
+              "${assets[@]}"
           fi
