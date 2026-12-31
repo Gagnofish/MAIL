@@ -1,0 +1,346 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Only setup accepts a fresh app password. All server endpoints are fixed locally.
+type request struct {
+	Background  bool      `json:"background,omitempty"`
+	Call        uint64    `json:"call,omitempty"`
+	Receipt     uint64    `json:"receipt,omitempty"`
+	AppPassword string    `json:"appPassword,omitempty"`
+	Keys        []string  `json:"keys,omitempty"`
+	Ticket      string    `json:"ticket,omitempty"`
+	Folder      string    `json:"folder"`
+	Destination string    `json:"destination"`
+	Change      string    `json:"change"`
+	Part        int       `json:"part"`
+	Compose     *outgoing `json:"compose"`
+	Op          string    `json:"op"`
+	Email       string    `json:"email"`
+	Filter      string    `json:"filter"`
+	Search      string    `json:"search"`
+	Offset      uint32    `json:"offset"`
+	UID         uint32    `json:"uid"`
+	Validity    uint32    `json:"validity"`
+}
+
+type response struct {
+	cache     *imageCache
+	syncSeen  *imapTask
+	checkSeen *imapTask
+	Receipt   uint64 `json:"receipt,omitempty"`
+	batch     []source
+	View      *view          `json:"view,omitempty"`
+	Images    []picture      `json:"images,omitempty"`
+	Failures  []imageFailure `json:"failures,omitempty"`
+	Seen      bool           `json:"seen,omitempty"`
+	Folders   []folder       `json:"folders,omitempty"`
+	Flags     bool           `json:"flags,omitempty"`
+	Move      bool           `json:"move,omitempty"`
+	Mail      *details       `json:"mail,omitempty"`
+	File      *file          `json:"file,omitempty"`
+	Warning   string         `json:"warning,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	Email     string         `json:"email,omitempty"`
+	Total     uint32         `json:"total,omitempty"`
+	Validity  uint32         `json:"validity,omitempty"`
+	Messages  []summary      `json:"messages,omitempty"`
+	Body      string         `json:"body,omitempty"`
+	Clipped   bool           `json:"clipped,omitempty"`
+}
+
+type summary struct {
+	size    int64
+	To      string `json:"to,omitempty"`
+	UID     uint32 `json:"uid"`
+	Name    string `json:"name"`
+	From    string `json:"from"`
+	Subject string `json:"subject"`
+	Date    int64  `json:"date"`
+	Unread  bool   `json:"unread"`
+	Starred bool   `json:"starred"`
+}
+
+type credential struct {
+	email    string
+	password string
+	version  int64
+}
+
+type vault interface {
+	load() (credential, error)
+	save(credential) error
+	forget() error
+}
+
+type inbox interface {
+	query(request) (response, error)
+	close()
+}
+
+type app struct {
+	cache *imageCache
+	sync.Mutex
+	vault     vault
+	connect   func(context.Context, credential) (inbox, error)
+	box       inbox
+	version   int64
+	account   string
+	images    *imageQueue
+	receipt   uint64
+	seenTasks map[uint64]*imapTask
+}
+
+var (
+	address     = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}@(icloud\.com|me\.com|mac\.com)$`)
+	appPassword = regexp.MustCompile(`^[a-zA-Z0-9]{4}(-[a-zA-Z0-9]{4}){3}$`)
+
+	errAuth    = errors.New("authentication failed")
+	errMissing = errors.New("message missing")
+)
+
+func (a *app) disconnect() {
+	if a.box != nil {
+		a.box.close()
+	}
+	a.box = nil
+	a.account = ""
+	a.seenTasks = nil
+	a.cache = nil
+	a.images = nil
+}
+
+func fail(code string) response { return response{Error: code} }
+
+// Serialize requests per window. Re-read the vault before every mailbox
+// operation so another instance cannot keep using a forgotten credential.
+func (a *app) handle(ctx context.Context, q request) response {
+	if q.Op == "ping" {
+		return response{}
+	}
+	a.Lock()
+	defer a.Unlock()
+	q.Email = strings.ToLower(strings.TrimSpace(q.Email))
+	q.Search = strings.TrimSpace(q.Search)
+	if q.Folder == "" {
+		q.Folder = "INBOX"
+	}
+	for _, s := range []string{q.Folder, q.Destination} {
+		if len(s) > 1024 || strings.ContainsAny(s, "\x00\r\n") {
+			return fail("input")
+		}
+	}
+	if len(q.Search) > 400 || strings.ContainsAny(q.Search, "\x00\r\n") {
+		return fail("input")
+	}
+	switch q.Op {
+	case "forget":
+		c, err := a.vault.load()
+		if err != nil {
+			return fail("vault")
+		}
+		if c.email != "" && c.email != q.Email {
+			return fail("changed")
+		}
+		a.disconnect()
+		if err := a.vault.forget(); err != nil {
+			return fail("vault")
+		}
+		return response{}
+	case "setup":
+		if !address.MatchString(q.Email) {
+			return fail("address")
+		}
+		c := credential{email: q.Email, password: strings.TrimSpace(q.AppPassword)}
+		if !appPassword.MatchString(c.password) {
+			return fail("format")
+		}
+		box, err := a.connect(ctx, c)
+		if err != nil {
+			return mailFailure(err)
+		}
+		if ctx.Err() != nil {
+			box.close()
+			return fail("cancel")
+		}
+		if err := a.vault.save(c); err != nil {
+			box.close()
+			return fail("vault")
+		}
+		a.disconnect()
+		saved, err := a.vault.load()
+		if err != nil || saved.email != c.email || saved.password != c.password {
+			box.close()
+			return fail("vault")
+		}
+		a.box, a.account, a.version = box, c.email, saved.version
+		return response{Email: c.email}
+	case "send", "draft":
+		if q.Compose == nil {
+			return fail("input")
+		}
+	case "read", "download", "change", "pictures", "hint":
+		if q.UID == 0 || q.Validity == 0 {
+			return fail("missing")
+		}
+	case "list":
+		if q.Filter != "" && q.Filter != "unread" && q.Filter != "starred" {
+			return fail("input")
+		}
+	case "state", "receipt":
+	default:
+		return fail("input")
+	}
+
+	c, err := a.vault.load()
+	if err != nil {
+		a.disconnect()
+		return fail("vault")
+	}
+	if c.email != a.account || c.version != a.version {
+		a.disconnect()
+	}
+	if q.Op == "state" {
+		return response{Email: c.email}
+	}
+	if c.email == "" || q.Email != c.email {
+		return fail("changed")
+	}
+	if !address.MatchString(c.email) || !appPassword.MatchString(c.password) {
+		return fail("auth")
+	}
+
+	if q.Op == "send" || q.Op == "draft" {
+		return a.submit(ctx, c, q)
+	}
+	if q.Op == "hint" {
+		if m, ok := a.box.(*mailbox); ok {
+			m.hint(q)
+		}
+		return response{}
+	}
+	if q.Op == "receipt" {
+		task := a.seenTasks[q.Receipt]
+		if task == nil {
+			return fail("missing")
+		}
+		delete(a.seenTasks, q.Receipt)
+		return response{checkSeen: task}
+	}
+	if q.Op == "pictures" {
+		if !a.images.matches(q) {
+			return fail("missing")
+		}
+		if a.cache == nil {
+			a.cache = &imageCache{}
+		}
+		r := a.images.selectKeys(q.Keys)
+		r.cache = a.cache
+		return r
+	}
+	if q.Op == "read" {
+		a.images = nil
+	}
+	// Retry only safe reads on stale connections. Setting Seen is idempotent.
+	reused := a.box != nil && q.Op != "change"
+	for {
+		if a.box == nil {
+			box, err := a.connect(ctx, c)
+			if err != nil {
+				return mailFailure(err)
+			}
+			a.box, a.account, a.version = box, c.email, c.version
+		}
+		r, err := a.box.query(q)
+		if err == nil {
+			if r.syncSeen != nil {
+				a.receipt++
+				r.Receipt = a.receipt
+				if a.seenTasks == nil {
+					a.seenTasks = make(map[uint64]*imapTask)
+				}
+				a.seenTasks[a.receipt] = r.syncSeen
+				if a.receipt > 64 {
+					delete(a.seenTasks, a.receipt-64)
+				}
+			}
+			if q.Op == "read" && r.View != nil && a.cache != nil {
+				r.View.includeRecent(a.cache)
+			}
+			if q.Op == "read" && r.View != nil && len(r.View.remote) > 0 {
+				a.images = &imageQueue{folder: q.Folder, uid: q.UID, validity: q.Validity, ticket: r.View.Ticket, sources: r.View.remote}
+			}
+			return r
+		}
+		if errors.Is(err, errMissing) {
+			return fail("missing")
+		}
+		a.disconnect()
+		if !reused || ctx.Err() != nil {
+			return mailFailure(err)
+		}
+		reused = false
+	}
+}
+
+func mailFailure(err error) response {
+	if errors.Is(err, errAuth) {
+		return fail("auth")
+	}
+	return fail("network")
+}
+
+func (a *app) dispatch(ctx context.Context, data []byte) []byte {
+	_, r := a.prepare(ctx, data)
+	return r.encode(ctx)
+}
+
+func (a *app) prepare(ctx context.Context, data []byte) (uint64, response) {
+	var q request
+	r := fail("input")
+	if json.Unmarshal(data, &q) == nil {
+		r = a.handle(ctx, q)
+	}
+	return q.Call, r
+}
+func (r response) encode(ctx context.Context) []byte {
+	if task := r.checkSeen; task != nil {
+		select {
+		case <-ctx.Done():
+			return []byte(`{"error":"cancel"}`)
+		case <-task.done:
+			r.Seen = task.err == nil
+			if !r.Seen {
+				r.Warning = "unseen"
+			}
+		}
+	}
+	if len(r.batch) > 0 {
+		r.loadBatch(ctx, imageClient)
+	}
+	out, _ := json.Marshal(r)
+	if len(out) > requestLimit && r.View != nil {
+		// A very large layout must not make the text itself unreadable.
+		r.View.Images = nil
+		r.Clipped = true
+		out, _ = json.Marshal(r)
+		if len(out) > requestLimit {
+			r.View = nil
+			out, _ = json.Marshal(r)
+		}
+	}
+	if len(out) > requestLimit {
+		return []byte(`{"error":"large"}`)
+	}
+	return out
+}
+
+const timeout = 40 * time.Second

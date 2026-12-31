@@ -1,0 +1,250 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+	"mime"
+	"mime/multipart"
+	"net/textproto"
+	"slices"
+	"strings"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+)
+
+// For large messages, ask for MIME structure before transferring a file.
+// Part numbers above sectionOffset identify entries in a validated server
+// structure. The browser never supplies a section path or raw IMAP command.
+const (
+	splitThreshold = 512 << 10
+	sectionOffset  = 1000
+	mimeLimit      = 16 << 10
+	headerLimit    = 64 << 10
+)
+
+type sectionPart struct {
+	path      []int
+	size      int64
+	deferFile bool
+}
+
+func planSections(tree imap.BodyStructure) []sectionPart {
+	if _, ok := tree.(*imap.BodyStructureMultiPart); !ok {
+		return nil
+	}
+	var parts []sectionPart
+	var inline, skipped int64
+	var text, unsupported bool
+	tree.Walk(func(path []int, bs imap.BodyStructure) bool {
+		if len(path) > 12 || len(parts) >= 48 {
+			unsupported = true
+			return false
+		}
+		p, ok := bs.(*imap.BodyStructureSinglePart)
+		if !ok {
+			switch bs.MediaType() {
+			case "multipart/mixed", "multipart/related", "multipart/alternative":
+				return true
+			}
+			unsupported = true
+			return false
+		}
+		typ := p.MediaType()
+		if strings.HasPrefix(typ, "message/") {
+			unsupported = true
+			return false
+		}
+		attachment := p.Disposition() != nil && strings.EqualFold(p.Disposition().Value, "attachment")
+		// Keep CID and Content-Location resources for the original HTML.
+		// A PDF or document can carry an unrelated MIME ID as well.
+		visual := strings.HasPrefix(typ, "image/") || typ == "application/octet-stream"
+		linked := visual && (p.ID != "" || (p.Extended != nil && p.Extended.Location != ""))
+		skip := attachment && !linked
+		size := int64(p.Size)
+		if skip {
+			skipped += size
+		} else {
+			inline += size
+			if typ == "text/html" || typ == "text/plain" {
+				text = true
+			}
+		}
+		parts = append(parts, sectionPart{path: slices.Clone(path), size: size, deferFile: skip})
+		return true
+	})
+	if unsupported || !text || skipped < 128<<10 || inline > rawLimit-1<<20 {
+		return nil
+	}
+	return parts
+}
+
+func (m *mailbox) structure(uid imap.UID) ([]sectionPart, error) {
+	items, err := m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if item.UID == uid && item.BodyStructure != nil {
+			return planSections(item.BodyStructure), nil
+		}
+	}
+	return nil, nil
+}
+
+func section(path []int, kind imap.PartSpecifier, limit int64) *imap.FetchItemBodySection {
+	return &imap.FetchItemBodySection{Part: path, Specifier: kind, Peek: true, Partial: &imap.SectionPartial{Size: limit}}
+}
+
+func (m *mailbox) getSections(uid imap.UID, requests []*imap.FetchItemBodySection) (*imapclient.FetchMessageBuffer, error) {
+	items, err := m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, Flags: true, BodySection: requests}).Collect()
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		if item.UID == uid && len(item.BodySection) > 0 {
+			return item, nil
+		}
+	}
+	return nil, errMissing
+}
+
+func parseSectionHeader(data []byte, limit int) textproto.MIMEHeader {
+	if len(data) == 0 || len(data) >= limit {
+		return nil
+	}
+	fields, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(data))).ReadMIMEHeader()
+	if err != nil {
+		return nil
+	}
+	return fields
+}
+
+// Flatten ordinary multipart containers in the same depth-first order as
+// mail.Reader. Reuse the MIME decoder and the single HTML sanitizer for
+// both paths. Omitted attachment payloads retain their real MIME headers.
+func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) []byte {
+	top := parseSectionHeader(item.FindBodySection(section(nil, imap.PartSpecifierHeader, headerLimit)), headerLimit)
+	if top == nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for _, key := range []string{"From", "To", "Cc", "Bcc", "Reply-To", "Message-ID"} {
+		for _, value := range top.Values(key) {
+			if strings.ContainsAny(value, "\r\n") {
+				return nil
+			}
+			fmt.Fprintf(&buf, "%s: %s\r\n", key, value)
+		}
+	}
+	fmt.Fprintf(&buf, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", w.Boundary())
+	for _, p := range parts {
+		hdr := parseSectionHeader(item.FindBodySection(section(p.path, imap.PartSpecifierMIME, mimeLimit)), mimeLimit)
+		if hdr == nil {
+			return nil
+		}
+		typ, _, err := mime.ParseMediaType(hdr.Get("Content-Type"))
+		if err != nil || strings.HasPrefix(typ, "multipart/") || strings.HasPrefix(typ, "message/") {
+			return nil
+		}
+		if p.deferFile {
+			disp, _, err := mime.ParseMediaType(hdr.Get("Content-Disposition"))
+			if err != nil || disp != "attachment" {
+				return nil
+			}
+		}
+		fields := textproto.MIMEHeader{}
+		for _, key := range []string{"Content-Type", "Content-Transfer-Encoding", "Content-ID", "Content-Location", "Content-Disposition"} {
+			if v := hdr.Get(key); v != "" {
+				fields.Set(key, v)
+			}
+		}
+		dst, err := w.CreatePart(fields)
+		if err != nil {
+			return nil
+		}
+		if !p.deferFile && p.size > 0 {
+			data := item.FindBodySection(section(p.path, imap.PartSpecifierNone, p.size))
+			if int64(len(data)) != p.size {
+				return nil
+			}
+			if _, err := dst.Write(data); err != nil {
+				return nil
+			}
+		}
+	}
+	if w.Close() != nil || buf.Len() > rawLimit {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func (m *mailbox) readSections(uid imap.UID) *cachedLetter {
+	parts, err := m.structure(uid)
+	if err != nil || len(parts) == 0 {
+		return nil
+	}
+	req := []*imap.FetchItemBodySection{section(nil, imap.PartSpecifierHeader, headerLimit)}
+	for _, p := range parts {
+		req = append(req, section(p.path, imap.PartSpecifierMIME, mimeLimit))
+		if !p.deferFile && p.size > 0 {
+			req = append(req, section(p.path, imap.PartSpecifierNone, p.size))
+		}
+	}
+	item, err := m.getSections(uid, req)
+	if err != nil {
+		return nil
+	}
+	raw := assembleSections(parts, item)
+	if raw == nil {
+		return nil
+	}
+	return &cachedLetter{uid: uint32(uid), raw: raw, parts: parts, seen: slices.Contains(item.Flags, imap.FlagSeen)}
+}
+
+func (m *mailbox) downloadSection(q request, b *cachedLetter) (response, error) {
+	uid := imap.UID(q.UID)
+	var parts []sectionPart
+	if b != nil {
+		parts = b.parts
+	}
+	if len(parts) == 0 {
+		var err error
+		parts, err = m.structure(uid)
+		if err != nil {
+			return response{}, err
+		}
+	}
+	index := q.Part - sectionOffset - 1
+	if index < 0 || index >= len(parts) {
+		return response{}, errMissing
+	}
+	p := parts[index]
+	if p.size > rawLimit {
+		return fail("large"), nil
+	}
+	header := section(p.path, imap.PartSpecifierMIME, mimeLimit)
+	req := []*imap.FetchItemBodySection{header}
+	if p.size > 0 {
+		req = append(req, section(p.path, imap.PartSpecifierNone, p.size))
+	}
+	item, err := m.getSections(uid, req)
+	if err != nil {
+		return response{}, err
+	}
+	h := item.FindBodySection(header)
+	if parseSectionHeader(h, mimeLimit) == nil {
+		return fail("decode"), nil
+	}
+	var payload []byte
+	if p.size > 0 {
+		payload = item.FindBodySection(req[1])
+	}
+	if int64(len(payload)) != p.size {
+		return fail("decode"), nil
+	}
+	raw := append(slices.Clip(h), payload...)
+	return parseMail(raw, false, request{Op: "download", Part: 1}), nil
+}

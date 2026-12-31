@@ -1,0 +1,286 @@
+package main
+
+import (
+	"slices"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+)
+
+// The cache belongs to one authenticated IMAP connection and selected
+// mailbox generation. Never write message contents to disk.
+const (
+	bodyBudget = 12 << 20
+	maxBody    = 3 << 20
+	warmLimit  = 128 << 10
+	warmCount  = 6
+	warmBudget = 384 << 10
+	keepFor    = 5 * time.Minute
+)
+
+type cachedLetter struct {
+	ready *preparedLetter
+	claim *imapTask
+	parts []sectionPart
+	uid   uint32
+	raw   []byte
+	seen  bool
+	until time.Time
+}
+type summaryPage struct {
+	next          imap.UID
+	total, offset uint32
+	rows          map[uint32]summary
+}
+type readingCache struct {
+	page     summaryPage
+	folder   string
+	validity uint32
+	readOnly bool
+	entries  []cachedLetter
+	sizes    map[uint32]int64
+}
+
+func (c *readingCache) remember(b cachedLetter) {
+	if len(b.raw) == 0 || len(b.raw) > maxBody {
+		return
+	}
+	now := time.Now()
+	b.until = now.Add(keepFor)
+	if len(b.raw) <= maxPrepared {
+		b.ready = &preparedLetter{}
+	}
+	size := len(b.raw)
+	next := []cachedLetter{b}
+	for _, old := range c.entries {
+		if old.uid != b.uid && now.Before(old.until) && size+len(old.raw) <= bodyBudget && len(next) < 30 {
+			next = append(next, old)
+			size += len(old.raw)
+		}
+	}
+	c.entries = next
+}
+
+func (c *readingCache) find(uid uint32) *cachedLetter {
+	for i := range c.entries {
+		if c.entries[i].uid == uid && time.Now().Before(c.entries[i].until) {
+			return &c.entries[i]
+		}
+	}
+	return nil
+}
+
+func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, error) {
+	if !refresh && m.cache.folder == name && m.cache.validity != 0 {
+		if cur := m.c.Mailbox(); cur != nil && cur.Name == name {
+			return &imap.SelectData{UIDValidity: m.cache.validity, ReadOnly: m.cache.readOnly, Flags: cur.Flags}, nil
+		}
+	}
+	// SELECT itself does not change any message flags. Use PEEK for both
+	// prefetches and downloads, and STORE only after a successful open.
+	box, err := m.c.Select(name, nil).Wait()
+	if err != nil {
+		m.cache = readingCache{}
+		return nil, err
+	}
+	if m.cache.folder != name || m.cache.validity != box.UIDValidity {
+		m.cache = readingCache{folder: name, validity: box.UIDValidity}
+	}
+	m.cache.readOnly = box.ReadOnly
+	return box, nil
+}
+
+// Write a command before returning the view. Drain its tagged completion
+// in the background. Later IMAP commands wait for the previous response
+// to avoid overlapping FETCH sets, but the UI and image requests needn't.
+type imapTask struct {
+	done chan struct{}
+	err  error
+}
+
+func (m *mailbox) background(fn func() error) *imapTask {
+	task := &imapTask{done: make(chan struct{})}
+
+	go func() {
+		stop := time.AfterFunc(timeout, func() { m.conn.Close() })
+		defer stop.Stop()
+		task.err = fn()
+		close(task.done)
+	}()
+	return task
+}
+
+func (m *mailbox) finish() {
+	if m.pending != nil {
+		<-m.pending.done
+		m.pending = nil
+	}
+	for _, task := range m.acknowledgements {
+		<-task.done
+	}
+	m.acknowledgements = nil
+	for i := range m.cache.entries {
+		m.cache.entries[i].reconcile()
+	}
+}
+func (b *cachedLetter) reconcile() {
+	if b.claim == nil {
+		return
+	}
+	select {
+	case <-b.claim.done:
+		b.seen = b.claim.err == nil
+		b.claim = nil
+	default:
+	}
+}
+
+func (m *mailbox) cacheableFolder(name string) bool {
+	return name != "" && (name == "INBOX" || name == m.find("sent") || name == m.find("archive"))
+}
+
+// A deliberate hover or keyboard focus can bring one more small body
+// into the same short-lived cache. Ignore hints while IMAP is busy.
+func (m *mailbox) hint(q request) {
+	if m.cache.folder != q.Folder || m.cache.validity != q.Validity || !m.cacheableFolder(q.Folder) {
+		return
+	}
+	if m.pending != nil {
+		select {
+		case <-m.pending.done:
+		default:
+			return
+		}
+	}
+	for _, task := range m.acknowledgements {
+		select {
+		case <-task.done:
+		default:
+			return
+		}
+	}
+	m.finish()
+	m.warmBodies([]summary{{UID: q.UID, size: m.cache.sizes[q.UID]}}, 256<<10)
+}
+
+func (m *mailbox) warm(rows []summary) {
+	m.warmBodies(rows, warmLimit)
+}
+
+func (m *mailbox) warmBodies(rows []summary, limit int64) {
+	var ids []imap.UID
+	var total int64
+	for _, row := range rows {
+		if len(ids) >= warmCount {
+			break
+		}
+		if row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil {
+			continue
+		}
+		ids = append(ids, imap.UID(row.UID))
+		total += row.size
+	}
+	if len(ids) == 0 {
+		return
+	}
+	cmd := m.fetchBodies(imap.UIDSetNum(ids...), limit)
+	m.pending = m.background(func() error {
+		items, err := cmd.Collect()
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
+				continue
+			}
+			data := item.BodySection[0].Bytes
+			if item.RFC822Size != int64(len(data)) || int64(len(data)) > limit {
+				continue
+			}
+			m.cache.remember(cachedLetter{uid: uint32(item.UID), raw: data, seen: slices.Contains(item.Flags, imap.FlagSeen)})
+		}
+		order := make([]uint32, len(ids))
+		for i, id := range ids {
+			order[i] = uint32(id)
+		}
+		m.prepareRecent(order)
+		return nil
+	})
+}
+
+func (m *mailbox) fetchBodies(ids imap.UIDSet, limit int64) *imapclient.FetchCommand {
+	part := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: limit}}
+	return m.c.Fetch(ids, &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{part}})
+}
+
+func (m *mailbox) read(q request, readOnly bool) (response, error) {
+	b := m.cache.find(q.UID)
+	if q.Op == "download" && q.Part > sectionOffset {
+		return m.downloadSection(q, b)
+	}
+	clipped := false
+	if b == nil {
+		uid := imap.UID(q.UID)
+		if q.Op == "read" && m.cache.sizes[q.UID] >= splitThreshold {
+			b = m.readSections(uid)
+		}
+		if b == nil {
+			items, err := m.fetchBodies(imap.UIDSetNum(uid), rawLimit).Collect()
+			if err != nil {
+				return response{}, err
+			}
+			for _, item := range items {
+				if item.UID != uid || len(item.BodySection) == 0 {
+					continue
+				}
+				raw := item.BodySection[0].Bytes
+				clipped = item.RFC822Size > int64(len(raw))
+				b = &cachedLetter{uid: q.UID, raw: raw, seen: slices.Contains(item.Flags, imap.FlagSeen)}
+				break
+			}
+		}
+		if b == nil {
+			return response{}, errMissing
+		}
+		if !clipped && len(b.raw) <= maxBody && len(b.raw) > 0 {
+			m.cache.remember(*b)
+			b = &m.cache.entries[0]
+		}
+	}
+	var r response
+	if q.Op == "read" && !clipped {
+		r = b.prepare()
+		if len(b.parts) > 0 && r.Mail != nil {
+			detailsCopy := *r.Mail
+			detailsCopy.Files = slices.Clone(r.Mail.Files)
+			for i := range detailsCopy.Files {
+				detailsCopy.Files[i].Part += sectionOffset
+			}
+			r.Mail = &detailsCopy
+		}
+	} else {
+		r = parseMail(b.raw, clipped, q)
+	}
+	if q.Op != "read" || r.Error != "" {
+		return r, nil
+	}
+	b.reconcile()
+	if b.claim != nil {
+		r.syncSeen = b.claim
+		return r, nil
+	}
+	if b.seen {
+		r.Seen = true
+		return r, nil
+	}
+	if readOnly {
+		r.Warning = "unseen"
+		return r, nil
+	}
+	cmd := m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil)
+	r.syncSeen = m.background(cmd.Close)
+	b.claim = r.syncSeen
+	m.acknowledgements = append(m.acknowledgements, r.syncSeen)
+	return r, nil
+}

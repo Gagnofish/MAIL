@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestProxySelection(t *testing.T) {
+	for _, tc := range []struct{ settings, except, want string }{
+		{"127.0.0.1:7890", "<local>", "http://127.0.0.1:7890"},
+		{"http=proxy:8080;https=secure:8123", "*.local;*.elsewhere.test", "http://secure:8123"},
+		{"http=proxy:8080", "", ""},
+		{"socks5://localhost:1080", "", "socks5://localhost:1080"},
+		{"example.org:80", "*.EXAMPLE.ORG; <local>", ""},
+		{"proxy:8080", "https://images.example.org:443", ""},
+	} {
+		u, err := manualProxy("images.example.org", tc.settings, tc.except)
+		got := ""
+		if u != nil {
+			got = u.String()
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %s, %v", tc.settings, got, err)
+		}
+	}
+	for _, bad := range []string{"ftp://server", "file:///bad", "http://proxy:wrong", "http://proxy/extra"} {
+		if _, err := manualProxy("images.example.org", bad, ""); err == nil {
+			t.Fatal("invalid proxy accepted")
+		}
+	}
+}
+
+func TestProxyTunnelScope(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		if r.Method != "CONNECT" || r.Host != "images.example.org:443" || r.Referer() != "" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected tunnel request")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	routes := newImageRoutes()
+	routes.choose = func(*http.Request) (*url.URL, error) { return url.Parse(server.URL) }
+	client := &http.Client{Transport: routes}
+	for _, h := range []string{"localhost", "127.1", "127.0.0.1", "192.168.1.1", "[::ffff:127.0.0.1]", "169.254.169.254", "169。254。169。254", "test.LOCAL.", "test.localhost", "0x7f.0x0.0x0.0x1"} {
+		_, why := getImage(context.Background(), client, source{"a", "https://" + h + "/a"})
+		if why != "blocked" {
+			t.Errorf("unsafe address %s: %s", h, why)
+		}
+	}
+	if attempts.Load() != 0 {
+		t.Fatal("tunnel to local address")
+	}
+	_, why := getImage(context.Background(), client, source{"a", "https://images.example.org/a?private=1"})
+	if attempts.Load() != 1 || why != "network" {
+		t.Fatal("proxy not used as expected", why)
+	}
+}
+
+func TestPublicCache(t *testing.T) {
+	const uri = "https://images.example.org/common.png"
+	png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVQYV2NgYAAAAAMAASsJTYQAAAAASUVORK5CYII=")
+	pack := func(address string) ([]byte, string) {
+		data, _ := json.Marshal(publicCache{address: publicImage{PNG: png, Expires: 500}})
+		digest := sha256.Sum256(data)
+		return data, hex.EncodeToString(digest[:])
+	}
+	data, check := pack(uri)
+	c := verifyCache(data, check)
+	if !bytes.Equal(c.lookup(uri, 499), png) || c.lookup(uri, 500) != nil || c.lookup(uri+"?user=demo", 100) != nil {
+		t.Fatal("wrong cache key or expiry")
+	}
+	if verifyCache(append(data, ' '), check) != nil {
+		t.Fatal("modified file accepted")
+	}
+	for _, address := range []string{"https://localhost/i.png", "http://images.example.org/p.png", uri + "?user=demo", uri + "#tag"} {
+		if verifyCache(pack(address)) != nil {
+			t.Error("invalid entry accepted")
+		}
+	}
+}
+
+func TestIndependentImageRetries(t *testing.T) {
+	v := renderMail(`<table><tr><td background=https://images.example.org/bg.png><img src=https://images.example.org/photo.png width=60%><img src=https://images.example.org/photo.png width=100%><img src=https://other.example.org/icon width=24></td></tr></table>`, "", nil)
+	if len(v.Remote) != 3 || strings.Count(v.HTML, v.Remote[1]) != 2 {
+		t.Fatal("expected one handle for both widths")
+	}
+	data, _ := json.Marshal(v)
+	if strings.Contains(string(data), "example.org") {
+		t.Fatal("leaked source address")
+	}
+	cred := credential{testAddress, dummy, 1}
+	a := &app{vault: &testVault{c: cred}, account: cred.email, version: 1,
+		images: &imageQueue{folder: "INBOX", uid: 3, validity: 4, ticket: v.Ticket, sources: v.remote}}
+	q := request{Op: "pictures", Email: testAddress, UID: 3, Validity: 4, Ticket: v.Ticket, Keys: v.Remote}
+	var calls atomic.Int32
+	var restored atomic.Bool
+	client := &http.Client{Transport: fixtureTransport(func(req *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		if req.URL.Path == "/icon" && !restored.Load() {
+			return nil, context.DeadlineExceeded
+		}
+		png, _ := base64.StdEncoding.DecodeString(pixel64)
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(png)), Header: http.Header{}}, nil
+	})}
+	ctx := context.Background()
+	first := a.handle(ctx, q)
+	first.loadBatch(ctx, client)
+	if len(first.Images) != 2 || len(first.Failures) != 1 || first.Failures[0].Reason != "timeout" || first.Failures[0].Key != v.Remote[2] {
+		t.Fatal(first)
+	}
+	for _, bad := range [][]string{nil, {"https://images.example.org/another.png"}, {v.Remote[0], v.Remote[0]}, {v.Remote[1], "other"}} {
+		q.Keys = bad
+		if r := a.handle(ctx, q); r.Error != "input" || len(r.batch) != 0 {
+			t.Fatal("invalid batch accepted")
+		}
+	}
+	restored.Store(true)
+	q.Keys = []string{first.Failures[0].Key}
+	retry := a.handle(ctx, q)
+	retry.loadBatch(ctx, client)
+	if calls.Load() != 4 || len(retry.Images) != 1 || retry.Images[0].Key != v.Remote[2] {
+		t.Fatal("expected only one retry")
+	}
+	q.Ticket = "other"
+	if a.handle(ctx, q).Error != "missing" {
+		t.Fatal("stale view allowed")
+	}
+	q.Ticket = v.Ticket
+	a.disconnect()
+	if a.handle(ctx, q).Error != "missing" {
+		t.Fatal("disconnected view allowed")
+	}
+}
+
+func TestNoPersistentImageCache(t *testing.T) {
+	const address = "https://images.example.org/banner"
+	var hits int
+	client := &http.Client{Transport: fixtureTransport(func(r *http.Request) (*http.Response, error) {
+		hits++
+		gif, _ := base64.StdEncoding.DecodeString(pixel64)
+		return &http.Response{StatusCode: 200, Request: r, Header: http.Header{"Cache-Control": {"public, max-age=600"}}, Body: io.NopCloser(bytes.NewReader(gif))}, nil
+	})}
+	cache := &imageCache{}
+	for _, key := range []string{"first", "second"} {
+		p, err := fetchImage(context.Background(), client, source{key, address}, cache)
+		if err != "" || p.Key != key || p.Type != "image/gif" {
+			t.Fatal(p, err)
+		}
+	}
+	if hits != 1 {
+		t.Fatal("same artwork loaded twice")
+	}
+	if cache.lookup(source{"other", address + "?recipient=1"}).Type != "" {
+		t.Fatal("URL mismatch")
+	}
+	if cache.entries[0].until.After(time.Now().Add(keepFor)) {
+		t.Fatal("excessive TTL")
+	}
+	cache.entries[0].until = time.Now().Add(-time.Second)
+	if cache.lookup(source{"a", address}).Type != "" {
+		t.Fatal("stale image reused")
+	}
+	for _, cc := range []string{"", "no-cache, max-age=300", "no-store, max-age=30", "private, max-age=60", "max-age=0", "max-age=5"} {
+		now := time.Now()
+		if imageExpiry(http.Header{"Cache-Control": {cc}, "Age": {"10"}}, now).After(now) {
+			t.Error("bad expiry for", cc)
+		}
+	}
+}
+
+func TestImageRedirectPolicy(t *testing.T) {
+	for _, address := range []string{"http://images.example.org:80/img", "https://images.example.org/img"} {
+		r, _ := http.NewRequest("GET", address, nil)
+		r.Header.Set("Referer", "https://example.org")
+		if imageClient.CheckRedirect(r, nil) != nil || r.URL.String() != "https://images.example.org/img" || r.Referer() != "" {
+			t.Fatal("unable to upgrade image redirect")
+		}
+	}
+	for _, address := range []string{"http://127.0.0.1:80/file", "http://localhost/img", "https://a.example.org:444/img", "file:///x"} {
+		r, _ := http.NewRequest("GET", address, nil)
+		if imageClient.CheckRedirect(r, nil) == nil {
+			t.Fatal("unsafe redirect accepted")
+		}
+	}
+	if imageError(dnsImage) != "dns" || imageError(blockedImage) != "blocked" || imageError(invalidProxy) != "proxy" {
+		t.Fatal("failure misclassified")
+	}
+}

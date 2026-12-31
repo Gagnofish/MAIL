@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN" spellcheck="false" translate="no">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>MAIL</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 0 1 15-3l2 3m0-6v6h-6M20 14a8.5 8.5 0 0 1-15 3l-2-3m0 6v-6h6"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3 7 7 .5-5.4 5 1.6 7-6.2-3.7-6.2 3.7 1.6-7L2 9.5 9 9Z"/></symbol>
+</svg>
+<main id="onboard" hidden>
+  <section class="panel">
+    <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
+    <form id="login" autocomplete="off">
+      <input id="address" placeholder="iCloud 邮箱地址" type="email" aria-label="iCloud 邮箱地址" maxlength="80" required spellcheck="false" autocapitalize="off" autocomplete="off">
+      <button class="primary" id="connect" type="submit">登录</button>
+      <div id="loginInfo" role="status" hidden></div>
+      <p class="help">首次登录使用 <a href="https://account.apple.com/" target="_blank" rel="noreferrer noopener" title="在 Apple 账户中生成">App 专用密码</a>，下次自动登录。</p>
+      <button type="button" id="backToInbox" hidden>返回</button>
+    </form>
+    <section id="unavailable" hidden>
+      <p id="reason"></p>
+      <button class="primary" id="retry">重试</button>
+    </section>
+  </section>
+</main>
+<dialog id="auth" aria-labelledby="authTitle">
+  <form id="verify" autocomplete="off">
+    <div class="authHead">
+      <img src="icon.svg" width="36" height="36" alt="">
+      <div><h2 id="authTitle">App 专用密码</h2><div id="authEmail"></div></div>
+    </div>
+    <div class="secretField">
+      <input id="secret" type="password" spellcheck="false" autocomplete="off" aria-label="App 专用密码" placeholder="xxxx-xxxx-xxxx-xxxx" autocapitalize="off" maxlength="32" autofocus required>
+      <button id="reveal" type="button" title="显示密码" aria-label="显示密码" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="m4 3 16 18"/></svg>
+      </button>
+    </div>
+    <div id="authInfo" role="status" hidden></div>
+    <p>验证后由本机 Windows 凭据管理器保存。<br>请勿输入 Apple 账户主密码。</p>
+    <a href="https://account.apple.com/" target="_blank" rel="noopener noreferrer">生成 App 专用密码 ↗</a>
+    <div class="buttons"><button type="button" id="cancelAuth">取消</button><button class="primary" id="loginNow">登录</button></div>
+  </form>
+</dialog>
+<main id="inbox" hidden>
+  <header>
+    <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
+    <button class="primary" id="new">
+      <svg viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4L19 2l3 3-9 9Z"/></svg>写邮件
+    </button>
+    <span id="email"></span>
+    <button id="logout">退出</button>
+  </header>
+  <div class="workspace">
+    <section id="sidebar">
+      <div class="bar">
+        <select id="folders" aria-label="邮件文件夹"><option value="INBOX">收件箱</option></select>
+        <button id="searchBtn" title="搜索和筛选" aria-label="搜索和筛选" aria-expanded="false"><svg><use href="#search"/></svg></button>
+        <button id="refreshBtn" title="刷新" aria-label="刷新"><svg><use href="#refresh"/></svg></button>
+      </div>
+      <form id="find" hidden>
+        <input id="query" type="search" maxlength="80" placeholder="发件人或主题" aria-label="搜索发件人或主题" autocomplete="off">
+        <select id="filter" aria-label="筛选"><option value="">全部</option><option value="unread">未读</option><option value="starred">已标记</option></select>
+        <button type="submit">查找</button>
+      </form>
+      <div id="list" aria-live="polite"></div>
+      <footer>
+        <span id="count"></span>
+        <button id="prev" title="上一页" aria-label="上一页"><svg class="left"><use href="#chev"/></svg></button>
+        <button id="next" title="下一页" aria-label="下一页"><svg><use href="#chev"/></svg></button>
+      </footer>
+    </section>
+    <section id="reader">
+      <div id="empty">选择一封邮件</div>
+      <article hidden>
+        <div class="tools">
+          <button id="back" aria-label="返回"><svg class="left"><use href="#chev"/></svg></button>
+          <button type="button" id="pictureStatus" popovertarget="picturePanel" aria-label="查看未加载的图片" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 2-2 5 5M16 7v3m0 2v.1"/></svg>
+          </button>
+          <button id="reply">回复</button>
+          <button id="forward">转发</button>
+          <button id="edit" hidden>用作新邮件</button>
+          <button id="more" popovertarget="actions" title="更多操作" aria-label="更多操作">•••</button>
+          <div id="actions" popover>
+            <button id="switchView" hidden>显示纯文本</button>
+            <button id="replyAll">回复全部</button>
+            <button id="seen"></button>
+            <button id="flag"></button>
+            <button id="archive">归档</button>
+            <button id="move">移到…</button>
+            <button id="trash">移到废纸篓</button>
+          </div>
+        </div>
+        <h2 id="subject" dir="auto"></h2>
+        <div class="sender"><strong id="name" dir="auto"></strong> <span id="from"></span><time id="time"></time></div>
+        <div class="recipients" id="recipients"></div>
+        <div id="downloads"></div>
+        <div id="picturePanel" popover>
+          <span id="pictureInfo" role="status"></span>
+          <button type="button" id="retryPictures" hidden>重试</button>
+        </div>
+        <div id="richArea" hidden></div>
+        <p id="body" aria-live="polite" dir="auto"></p>
+        <div id="clip" hidden>邮件较大，只显示部分内容。</div>
+      </article>
+    </section>
+  </div>
+</main>
+<dialog id="write" aria-label="写邮件">
+  <div class="line"><h2>写邮件</h2><button id="close" aria-label="关闭">✕</button></div>
+  <div class="line"><label for="to">收件人</label><input id="to" maxlength="2048" autocomplete="off" spellcheck="false"><button id="expand">抄送 / 密送</button></div>
+  <div class="line" id="ccRow" hidden><label for="cc">抄送</label><input id="cc" maxlength="2048" autocomplete="off"></div>
+  <div class="line" id="bccRow" hidden><label for="bcc">密送</label><input id="bcc" maxlength="2048" autocomplete="off"></div>
+  <div class="line"><label for="title">主题</label><input id="title" maxlength="250" autocomplete="off"></div>
+  <textarea id="text" maxlength="125000" aria-label="正文" placeholder="正文"></textarea>
+  <div id="uploads"></div>
+  <div id="status" role="status" hidden></div>
+  <div class="buttons">
+    <input type="file" id="upload" multiple hidden>
+    <button id="attach"><svg viewBox="0 0 24 24"><path d="M20 12 11 21A6 6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></svg>附件</button>
+    <button id="draft">存为新草稿</button>
+    <button class="primary" id="send">发送</button>
+  </div>
+</dialog>
+<dialog id="choose">
+  <h2>移到文件夹</h2>
+  <select id="dest" aria-label="目标文件夹"></select>
+  <div class="buttons"><button id="cancelMove">取消</button><button id="doMove" class="primary">移动</button></div>
+</dialog>
+<dialog id="confirm">
+  <h2>退出 MAIL？</h2>
+  <p>这会删除本机保存的专用密码，下次需要重新登录。</p>
+  <p id="forgetError" role="alert"></p>
+  <div class="buttons"><button id="keep">取消</button><button id="remove" class="primary">退出</button></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

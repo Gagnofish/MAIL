@@ -1,0 +1,8 @@
+*.exe
+*.syso
+*.zip
+native-host.json
+PublicImages.json
+*.eml
+*.mbox
+.env
