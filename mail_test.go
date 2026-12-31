@@ -56,7 +56,9 @@ func TestIMAPReadAndSync(t *testing.T) {
 			case strings.HasPrefix(cmd, "EXAMINE "), strings.HasPrefix(cmd, "SELECT "):
 				fmt.Fprint(srv, "* 31 EXISTS\r\n* FLAGS (\\Seen \\Flagged)\r\n* OK [UIDVALIDITY 123] valid\r\n")
 			case strings.HasPrefix(cmd, "UID SEARCH "):
-				if !strings.Contains(cmd, "UNSEEN") || !strings.Contains(cmd, "OR ") {
+				if !strings.Contains(cmd, "UNSEEN") || strings.Count(cmd, "OR ") != 3 ||
+					!strings.Contains(cmd, "TO ") || !strings.Contains(cmd, "CC ") ||
+					!strings.Contains(cmd, "FROM ") || !strings.Contains(cmd, "SUBJECT ") {
 					t.Errorf("bad search %q", cmd)
 				}
 				fmt.Fprint(srv, "* SEARCH 77\r\n")

@@ -94,6 +94,7 @@ let folder = "INBOX", folders = [], active, allowMove, allowFlags;
 let revision = 0, selection = 0, busy = false;
 
 function clearMail() {
+  resetPage();
   resetView();
   clearSecret();
   revision++;
@@ -146,7 +147,7 @@ function showMail() {
   $("email").textContent = email;
   filter = search = "";
   offset = 0;
-  load(extension ? 0 : -1);
+  load();
   if (favoriteTip) {
     favoriteTip = false;
     toast("按 Ctrl+D，把 MAIL 保存到 Edge 收藏夹。", 12000);
@@ -370,6 +371,7 @@ function hintMessage(m,button) {
 function item(m) {
   const button = element("button", "", m.unread ? "message unread" : "message");
   button.dataset.uid = m.uid;
+  button.mail = m;
   const top = element("div", "", "row");
   for (const symbol of [m.starred && "star", m.attachment && "paperclip"].filter(Boolean)) {
     const star = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -401,11 +403,52 @@ function toast(value, duration = 5500) {
 function role() { return folders.find(f => f.name === folder)?.role; }
 function special(key) { return folders.find(f => f.role === key)?.name; }
 function folderOption(f) { return new Option(folderName[f.role] || f.name, f.name); }
-const startupDelays = [1500, 4000, 10000, 20000];
-let retryInbox;
-window.addEventListener("online", () => retryInbox?.());
-async function load(attempt = -1) {
-  retryInbox = null;
+// Keep one backoff timer for the visible page. Never queue a send,
+// a draft save, or a mailbox mutation for replay on reconnection.
+const retryDelays = [1500,4000,10000,20000,60000,120000];
+let retryTimer, retryStep = 0, failedRead = null, reconnect = false, authFailed = false;
+function cancelRetry(resetDelay=true) {
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  if (resetDelay) retryStep = 0;
+  reconnect = false;
+}
+function resetPage(retry=false) {
+  cancelRetry(!retry);
+  failedRead = null;
+  selectedUID = 0;
+  authFailed = refreshQueued = false;
+  seenEdits.clear();
+}
+function scheduleRetry() {
+  if (authFailed || !email) return;
+  reconnect = true;
+  if (retryTimer || document.hidden || !navigator.onLine || document.querySelector("dialog[open]")) return;
+  retryTimer = setTimeout(()=>{
+    retryTimer = null;
+    recoverPage();
+  },retryDelays[Math.min(retryStep++,retryDelays.length-1)]);
+}
+function retryRead(pick,m,button) {
+  $("body").textContent = "连接中断，恢复后将重新读取这封邮件。";
+  failedRead = {pick,m,button};
+  scheduleRetry();
+}
+function recoverPage(force=false) {
+  if (authFailed || !email || $("inbox").hidden || !navigator.onLine) return;
+  if (!reconnect && !force) return;
+  if (!canCheck()) { scheduleRetry(); return; }
+  clearTimeout(retryTimer);
+  retryTimer = null;
+  if (validity) refreshList(false,true);
+  else if (reconnect) load(true);
+}
+function listFailure() {
+  notice("正在等待网络连接…","立即重试",()=>load());
+  scheduleRetry();
+}
+async function load(retry=false) {
+  resetPage(retry);
   resetView();
   const version = ++revision;
   selection++;
@@ -417,27 +460,16 @@ async function load(attempt = -1) {
   $("body").textContent = $("count").textContent = "";
   $("prev").hidden = $("next").hidden = true;
   $("refreshBtn").disabled = $("prev").disabled = $("next").disabled = true;
-  notice("正在收取邮件…");
+  if (!retry) notice("正在收取邮件…");
   try {
     const r = await api("list", {email,folder,filter,search,offset});
     if (version !== revision) return;
     if (r.error === "changed") return start();
-    if (r.error === "auth") return notice(describe(r.error),"重新验证", () => showForm());
-    // At boot the local vault may be ready before Wi-Fi. Only retry this
-    // initial inbox read, never an authentication failure or a write.
-    if (r.error === "network" && attempt >= 0) {
-      const retry = () => {
-        if (version === revision && email && !$("inbox").hidden) load(attempt+1);
-      };
-      retryInbox = retry;
-      if (attempt < startupDelays.length) {
-        notice("正在等待网络连接…","立即重试",retry);
-        setTimeout(retry, startupDelays[attempt]);
-      } else {
-        notice(describe(r.error),"重试",() => load(0));
-      }
-      return;
+    if (r.error === "auth") {
+      authFailed = true;
+      return notice(describe(r.error),"重新验证", () => showForm());
     }
+    if (r.error === "network") return listFailure();
     if (r.error) return notice(describe(r.error),"重试",() => load());
     if (r.folders?.length) {
       folders = r.folders;
@@ -447,6 +479,7 @@ async function load(attempt = -1) {
     allowMove = !!r.move;
     allowFlags = !!r.flags;
     validity = r.validity;
+    cancelRetry();
     lastCheck = Date.now();
     const rows = r.messages || [], total = r.total || 0;
     if (!rows.length && offset) {offset = 0; return load();}
@@ -454,7 +487,9 @@ async function load(attempt = -1) {
     else $("list").replaceChildren(...rows.map(item));
     $("list").scrollTop = 0;
     pageCounts(total,rows.length);
-  } catch { if (version === revision && !$("write").open) offline(); }
+  } catch {
+    if (version===revision) listFailure();
+  }
   finally { if (version === revision) $("refreshBtn").disabled = false; }
 }
 function resetSearch() {
@@ -732,21 +767,32 @@ $("switchView").onclick = () => {
   if (!$("richArea").hidden) fitLetter(currentView);
 };
 
-function markRow(m,button,unread) {
+// A read receipt belongs to a message on this page, not to the reader
+// selection. A later explicit flag change supersedes any older receipt.
+const seenEdits = new Map();
+let flagClock = 0, selectedUID = 0;
+function markRow(m,unread,waiting=false) {
+  const edit = {unread,waiting,stamp:++flagClock};
+  seenEdits.set(m.uid,edit);
   m.unread = unread;
-  const row = button.isConnected ? button : $("list").querySelector('[data-uid="'+m.uid+'"]');
-  if (!row) return;
-  row.classList.toggle("unread",unread);
-  row.setAttribute("aria-label",(unread?"未读 ":"")+row.getAttribute("aria-label").replace(/^未读 /,""));
+  const row = $("list").querySelector('[data-uid="'+m.uid+'"]');
+  if (row) {
+    row.mail.unread = unread;
+    row.classList.toggle("unread",unread);
+    row.setAttribute("aria-label",(unread?"未读 ":"")+row.getAttribute("aria-label").replace(/^未读 /,""));
+  }
+  if (active?.m.uid===m.uid) {
+    active.m.unread = unread;
+    updateActions(active.m);
+  }
+  return edit;
 }
-async function confirmSeen(pick,m,button,receipt) {
+async function confirmSeen(m,receipt,edit) {
   let ok = false;
   try {ok = (await api("receipt",{email,receipt})).seen;} catch {}
-  if (!ok && pick === selection && active?.m === m) {
-    markRow(m,button,true);
-    $("seen").textContent = "标为已读";
-    toast(messages.unseen);
-  }
+  if (seenEdits.get(m.uid)!==edit) return;
+  markRow(m,!ok);
+  if (!ok && selectedUID===m.uid) toast(messages.unseen);
 }
 
 // The host processes mailbox operations in order. Keep at most one open
@@ -764,6 +810,8 @@ function updateActions(m) {
 async function read(m, button) {
   resetView();
   const pick = ++selection, listRevision = revision;
+  selectedUID = m.uid;
+  failedRead = null;
   active = null;
   document.querySelector(".message.active")?.classList.remove("active");
   button.classList.add("active");
@@ -788,10 +836,18 @@ async function read(m, button) {
     const r = await readSelected(key,pick);
     clearTimeout(loading);
     if (!r || revision !== listRevision) return;
-    if (r.seen || r.receipt) markRow(m,button,false);
+    if (r.seen || r.receipt) {
+      const edit = markRow(m,false,!!r.receipt);
+      if (r.receipt) confirmSeen(m,r.receipt,edit);
+    }
     if (pick !== selection) return;
     if (r.error === "changed") return start();
-    if (r.error) { $("body").textContent = describe(r.error); return; }
+    if (r.error) {
+      if (r.error==="network") retryRead(pick,m,button);
+      else $("body").textContent = describe(r.error);
+      return;
+    }
+    if (!reconnect) retryStep = 0;
     const d = r.mail || {};
     // Backfill for servers that omitted BODYSTRUCTURE in the list.
     if (d.files?.length && !m.attachment) {
@@ -809,7 +865,6 @@ async function read(m, button) {
     active = {m,key,d,body:r.body || "",clipped:r.clipped};
     $("clip").hidden = !r.clipped;
     $("body").textContent = r.body || "无纯文本正文";
-    if (r.receipt) confirmSeen(pick,m,button,r.receipt);
     if (r.warning === "unseen") toast(messages.unseen);
     if (r.view?.html) showRich(r.view,key);
     $("recipients").textContent = [d.to && "收件人　"+d.to, d.cc && "抄送　"+d.cc].filter(Boolean).join("　");
@@ -836,8 +891,9 @@ async function read(m, button) {
     }
     const draft = role() === "drafts";
     $("edit").hidden = !draft || !!r.clipped;
-    $("reply").hidden = draft || !d.reply;
-    $("replyAll").hidden = draft || !d.reply || !others().length;
+    const targets = replyTargets(active);
+    $("reply").hidden = draft || !targets.reply;
+    $("replyAll").hidden = draft || !targets.reply || !targets.more;
     $("forward").hidden = !!r.clipped;
     $("flag").hidden = $("seen").hidden = !allowFlags;
     updateActions(m);
@@ -845,7 +901,10 @@ async function read(m, button) {
     $("trash").hidden = !allowMove || !special("trash") || role()==="trash";
     $("move").hidden = !allowMove || folders.length < 2;
     $("more").hidden = !$("actions").querySelector("button:not([hidden])");
-  } catch { clearTimeout(loading); if (pick === selection && !$("write").open) offline(); }
+  } catch {
+    clearTimeout(loading);
+    if (pick===selection) retryRead(pick,m,button);
+  }
 }
 $("actions").addEventListener("beforetoggle", e => {
   if (e.newState === "open") {
@@ -855,6 +914,30 @@ $("actions").addEventListener("beforetoggle", e => {
   }
 });
 $("actions").onclick = () => $("actions").hidePopover();
+function removeMoved(uid) {
+  seenEdits.delete(uid);
+  if (uid===selectedUID) {
+    selection++;
+    active = failedRead = null;
+    selectedUID = 0;
+    resetView();
+    $("inbox").classList.remove("reading");
+    document.querySelector("article").hidden = true;
+    $("empty").hidden = false;
+    $("downloads").replaceChildren();
+    $("body").textContent = "";
+  }
+  const row = $("list").querySelector('[data-uid="'+uid+'"]');
+  if (!row) { refreshQueued = true; return; }
+  row.remove();
+  const n = $("list").querySelectorAll(".message").length;
+  pageCounts(Math.max(0,pageTotal-1),n);
+  if (!n && offset) {
+    offset = Math.max(0,offset-30);
+    load();
+  } else if (!n) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
+  else if (pageTotal>offset+n) refreshQueued = true;
+}
 async function change(action,destination) {
   if (!active || changing) return;
   const {key,m} = active;
@@ -865,13 +948,10 @@ async function change(action,destination) {
     const r = await api("change",{...key,change:action,destination});
     if (version!==revision) return;
     if (r.error) return toast(describe(r.error));
-    if (action==="move") {
-      if (pick===selection) load();
-      else {changing=false; refreshList(true);}
-      return;
-    }
+    mutation++;
+    if (action==="move") return removeMoved(key.uid);
     if (action==="star" || action==="unstar") m.starred = action==="star";
-    else m.unread = action==="unread";
+    else markRow(m,action==="unread");
     const previous = $("list").querySelector('[data-uid="'+key.uid+'"]');
     if (previous) {
       const next = item(m);
@@ -880,11 +960,10 @@ async function change(action,destination) {
     }
     if (pick===selection) updateActions(m);
     if ((filter==="starred" && !m.starred) || (filter==="unread" && !m.unread)) {
-      changing=false;
-      refreshList(true);
+      refreshQueued = true;
     }
   } catch {toast(messages.action);}
-  finally {changing=false; $("more").disabled = false;}
+  finally {changing=false; $("more").disabled = false; flushRefresh();}
 }
 $("seen").onclick = () => change(active.m.unread ? "read":"unread");
 $("flag").onclick = () => change(active.m.starred ? "unstar":"star");
@@ -906,39 +985,65 @@ function decode(str) {
 // Keep one ordered IMAP decoder per window. A ticket only advances when
 // the previous chunk reached this page. Never save a partial file.
 let downloadQueue = Promise.resolve();
-function fetchFile(key,part,onProgress,budget = Infinity) {
+function fetchFile(key,part,onProgress,stage = null) {
   const run = async () => {
     let offset = 0, ticket = "", name;
     const chunks = [];
     do {
       if (email !== key.email) throw new Error(messages.changed);
-      const r = await api("download",{...key,part,chunked:true,offset,ticket});
+      const req = {...key,part,chunked:true,offset,ticket};
+      const r = stage
+        ? await api("stageAttachment",{...req,staged:stage.ticket,at:stage.offset})
+        : await api("download",req);
       if (r.error || !r.file) throw new Error(describe(r.error));
-      const data = decode(r.file.data || "");
-      if ((ticket && (name!==r.file.name || (r.next && ticket!==r.next))) || (r.next && !data.length)) {
+      const data = stage ? null : decode(r.file.data || "");
+      const size = stage ? r.file.size || 0 : data.length;
+      if ((ticket && (name!==r.file.name || (r.next && ticket!==r.next))) ||
+          !Number.isSafeInteger(size) || size<0 || size>blockSize || (r.next && !size)) {
         throw new Error(messages.attachment);
       }
       name = r.file.name;
-      offset += data.length;
-      if (offset>budget) throw new Error(messages.mailSize);
-      chunks.push(new Blob([data]));
+      offset += size;
+      if (stage) {
+        if ((size && !r.staged) || (stage.ticket && stage.ticket!==r.staged)) throw new Error(messages.attachment);
+        stage.ticket = r.staged || "";
+        stage.offset += size;
+        if (encodedBytes(offset)>stage.remaining) throw new Error(messages.mailSize);
+      } else chunks.push(new Blob([data]));
       ticket = r.next || "";
       onProgress(ticket ? Math.min(99,r.progress || 0) : 100);
     } while (ticket);
     if (email !== key.email) throw new Error(messages.changed);
+    if (stage) return {name,size:offset};
     return new File(chunks,name,{type:"application/octet-stream"});
   };
   const result = downloadQueue.then(run);
   downloadQueue = result.then(()=>{},()=>{});
   return result;
 }
-function others() {
-  const d = active.d;
-  const skip = new Set([email,active.m.from || "",...(d.reply || "").split(", ")].map(s=>s.toLowerCase()));
-  return [...new Set([d.to,d.cc].filter(Boolean).join(", ").split(", ").filter(s=>s && !skip.has(s.toLowerCase())))];
+// The host returns validated bare addresses. Never copy hidden recipients
+// into a reply, including replies from the Sent folder.
+function replyTargets({m,d}) {
+  const used = new Set([email.toLowerCase()]);
+  const take = value => (value || "").split(",").map(s=>s.trim()).filter(s=>{
+    const address = s.toLowerCase();
+    if (!address || used.has(address)) return false;
+    used.add(address);
+    return true;
+  });
+  const sent = role()==="sent" || m.from?.toLowerCase()===email.toLowerCase();
+  const reply = sent ? [] : take(d.reply || m.from);
+  take(m.from);
+  const to = take(d.to), cc = take(d.cc);
+  if (sent) {
+    if (!to.length && cc.length) to.push(cc.shift());
+    return {reply:to[0],to:to.join(", "),cc:cc.join(", "),more:to.length+cc.length>1};
+  }
+  return {reply:reply.join(", "),to:reply.join(", "),cc:[...to,...cc].join(", "),more:!!(to.length+cc.length)};
 }
-let files = [], replyID = "", dirty = false, sending = false;
+let files = [], replyID = "", dirty = false, sending = false, uncertainSend = false;
 function resetWrite() {
+  uncertainSend = false;
   files = [];
   replyID = "";
   dirty = false;
@@ -972,27 +1077,27 @@ function checkSize() {
   out.hidden = !files.length;
   out.classList.remove("over");
   if (!files.length) {out.textContent="";return;}
-  const total = files.reduce((n,f)=>n+(f.size||0),0);
-  const missing = files.some(f=>f.key);
-  const label = missing ? (total?"本地附件 "+formatBytes(total)+" · ":"")+"转发附件将在发送前检查" :
-    "附件合计 "+formatBytes(total);
-  const warn = () => {
-    overLimit = true;
+  const unknown = files.some(f=>f.key && !f.size && !f.approx);
+  const approximate = files.some(f=>f.approx);
+  const total = files.reduce((n,f)=>n+(f.size || f.approx || 0),0);
+  const label = (approximate?"附件约 ":"附件合计 ")+formatBytes(total);
+  const warn = (estimateOnly=false) => {
+    overLimit = !estimateOnly;
     out.classList.add("over");
-    out.textContent = "预计整封邮件超过 20 MB，请移除部分附件或缩短正文。";
+    out.textContent = estimateOnly ? "整封邮件可能超过 20 MB，发送前会核对实际大小。" :
+      "预计整封邮件超过 20 MB，请移除部分附件或缩短正文。";
   };
   if (overLimit) return warn();
-  out.textContent = label;
-  if (missing) return;
+  out.textContent = unknown ? "部分附件大小未知，发送前会核对实际大小。" : label;
   sizeTimer=setTimeout(async ()=>{
     if (seq!==sizeRevision || sending || !$("write").open) return;
     const compose = composeText();
-    compose.files = files.map(f=>({name:f.name,size:f.size}));
+    compose.files = files.map(f=>({name:f.name,size:f.size || f.approx || 0}));
     try {
       const r=await api("estimate",{email,compose});
       if (seq!==sizeRevision || sending || !$("write").open) return;
-      if (r.error==="mailSize") return warn();
-      if (r.estimated) out.textContent = label+"　·　整封约 "+formatBytes(r.estimated)+" / 20 MB";
+      if (r.error==="mailSize") return warn(approximate);
+      if (!unknown && r.estimated) out.textContent = label+"　·　整封约 "+formatBytes(r.estimated)+" / 20 MB";
     } catch { /* Sending always repeats the check on the full message. */ }
   },160);
 }
@@ -1002,7 +1107,7 @@ function showFiles() {
     const name=element("span",f.name,"fileName");
     name.dir="auto";
     b.append(name);
-    if (!f.key) b.append(element("span",formatBytes(f.size),"bytes"));
+    if (!f.key || f.size || f.approx) b.append(element("span",f.approx?"约 "+formatBytes(f.approx):formatBytes(f.size),"bytes"));
     b.append(element("span","×"));
     b.title = "移除 " + f.name;
     b.setAttribute("aria-label",b.title);
@@ -1066,8 +1171,9 @@ function compose(mode) {
     const {m,d,body,key} = active;
     const title = m.subject || "";
     if (mode==="reply" || mode==="all") {
-      $("to").value = d.reply || "";
-      if (mode==="all") { expand(); $("cc").value = others().join(", "); }
+      const targets = replyTargets(active);
+      $("to").value = mode==="all" ? targets.to : targets.reply;
+      if (mode==="all" && targets.cc) { expand(); $("cc").value = targets.cc; }
       $("title").value = /^re:/i.test(title) ? title : "Re: " + title;
       replyID = d.id || "";
     } else {
@@ -1135,62 +1241,84 @@ function readBlock(blob) {
     reader.readAsDataURL(blob);
   });
 }
-async function collectFiles(compose) {
-  const parts = [];
-  let remaining = messageLimit;
-  for (const entry of files) {
-    const f = entry.key ? await fetchFile(entry.key,entry.part,p=>{
-      writeStatus("正在读取转发附件　"+p+"%",true);
-    },Math.floor(remaining/4)*3) : entry;
-    remaining -= encodedBytes(f.size);
-    if (remaining<0) throw new Error(messages.mailSize);
-    parts.push(f);
-    compose.files.push({name:f.name,size:f.size});
+// Local files share one upload stream with attachments already on iCloud.
+// Keep adjacent local files together so many small files cost one request.
+async function collectFiles(compose,stage) {
+  for (let i=0; i<files.length;) {
+    const entry = files[i];
+    if (entry.key) {
+      const f = await fetchFile(entry.key,entry.part,p=>{
+        writeStatus("正在读取转发附件　"+p+"%",true);
+      },stage);
+      compose.files.push(f);
+      stage.remaining -= encodedBytes(f.size);
+      i++;
+      continue;
+    }
+    const parts = [];
+    while (i<files.length && !files[i].key) {
+      const f = files[i++];
+      stage.remaining -= encodedBytes(f.size);
+      if (stage.remaining<0) throw new Error(messages.mailSize);
+      parts.push(f);
+      compose.files.push({name:f.name,size:f.size});
+    }
+    const payload = new Blob(parts);
+    for (let pos=0; pos<payload.size; pos+=blockSize) {
+      writeStatus("正在准备附件　"+Math.floor(100*pos/payload.size)+"%",true);
+      const part = payload.slice(pos,pos+blockSize);
+      const block = await readBlock(part);
+      const ack = await api("upload",{email:stage.sender,ticket:stage.ticket,offset:stage.offset,block});
+      if (ack.error) throw new Error(describe(ack.error));
+      if (!ack.next || (stage.ticket && stage.ticket!==ack.next)) throw new Error(messages.attachment);
+      stage.ticket = ack.next;
+      stage.offset += part.size;
+    }
   }
-  return new Blob(parts);
 }
-async function submit(draft) {
-  if (sending) return;
+async function submit(draft,confirmed=false) {
+  if (sending || $("resend").open || !$("write").open) return;
   if (overLimit || tooLarge()) {
     $("fileSize").scrollIntoView({block:"nearest"});
     return;
   }
   if (!draft && ![$("to"),$("cc"),$("bcc")].some(el=>el.value.trim())) return writeStatus(messages.recipient);
-  if (!draft && !$("title").value.trim() && !window.confirm("确定发送无主题邮件？")) return;
+  if (!draft && !confirmed && !$("title").value.trim() && !window.confirm("确定发送无主题邮件？")) return;
+  if (!draft && uncertainSend && !confirmed) return $("resend").showModal();
   sending = true;
   const sender = email;
   const controls = $("write").querySelectorAll("button,input,textarea");
   controls.forEach(b=>b.disabled=true);
-  let submitted=false, ticket="";
+  const stage = {sender,ticket:"",offset:0,remaining:messageLimit};
+  let submitted = false;
   try {
     const compose = composeText();
-    const payload = await collectFiles(compose);
-    for (let offset=0; offset<payload.size; offset+=blockSize) {
-      writeStatus("正在准备附件　"+Math.floor(100*offset/payload.size)+"%",true);
-      const block = await readBlock(payload.slice(offset,offset+blockSize));
-      const ack = await api("upload",{email:sender,ticket,offset,block});
-      if (ack.error) return writeStatus(describe(ack.error));
-      if (!ack.next || (ticket && ticket!==ack.next)) throw new Error(messages.attachment);
-      ticket = ack.next;
-    }
+    await collectFiles(compose,stage);
     writeStatus(draft?"正在保存…":"正在发送…",true);
     if (email!==sender) throw new Error(messages.changed);
-    submitted=true;
-    const r = await api(draft?"draft":"send",{email:sender,compose,ticket});
-    if (r.error) return writeStatus(describe(r.error));
+    const sendID = draft ? undefined : crypto.randomUUID();
+    submitted = true;
+    const r = await api(draft?"draft":"send",{email:sender,compose,ticket:stage.ticket,sendID});
+    if (r.error) {
+      if (!draft && r.error==="uncertain") uncertainSend = true;
+      return writeStatus(describe(r.error));
+    }
     $("write").close();
     resetWrite();
     toast(draft?"已保存为新草稿":r.warning?"邮件已发出，未能确认“已发送”中的副本。请勿重复发送。":"邮件已发出");
     if (role()===(draft?"drafts":"sent")) {offset=0;load();}
   } catch (e) {
+    if (submitted && !draft) uncertainSend = true;
     const reason = Object.values(messages).includes(e.message) ? e.message : messages.attachment;
     writeStatus(submitted ? (draft?messages.draft:messages.uncertain) : reason);
   } finally {
-    if (!submitted && ticket) api("discardUpload",{email:sender,ticket}).catch(()=>{});
+    if (!submitted && stage.ticket) api("discardUpload",{email:sender,ticket:stage.ticket}).catch(()=>{});
     sending=false;
     controls.forEach(b=>b.disabled=false);
   }
 }
+$("cancelResend").onclick = () => $("resend").close();
+$("doResend").onclick = () => { $("resend").close(); submit(false,true); };
 $("send").onclick = () => submit(false);
 $("draft").onclick = () => submit(true);
 
@@ -1221,7 +1349,7 @@ async function checkSession() {
       return;
     }
     const user = email;
-    const r = await api("state");
+    const r = await startupState();
     // The editor may have opened while the vault check was in flight.
     if (busy || user !== email || sending || $("write").open) return;
     if (r.error) return offline(describe(r.error));
@@ -1234,13 +1362,22 @@ async function checkSession() {
 }
 // Keep the current reading pane, its image URLs, focus and scroll position.
 // Even if a message falls off the first page, do not interrupt the reader.
-let checking = false, changing = false, lastCheck = 0;
-function canSync() {
-  return email && !busy && !changing && !document.hidden && !$("inbox").hidden &&
-    folder==="INBOX" && !offset && !$("refreshBtn").disabled && $("find").hidden &&
-    !document.querySelector("dialog[open]") && !document.querySelector(".notice button");
+let checking = false, changing = false, lastCheck = 0, mutation = 0, refreshQueued = false;
+function canCheck() {
+  return email && !busy && !changing && !checking && !document.hidden && !$("inbox").hidden &&
+    !$("refreshBtn").disabled && !document.querySelector("dialog[open]");
 }
-function updatePage(rows,total) {
+function canSync() {
+  return canCheck() && validity && !authFailed && !reconnect &&
+    folder==="INBOX" && !offset && $("find").hidden;
+}
+function flushRefresh() {
+  if (!refreshQueued || checking || changing) return;
+  refreshQueued = false;
+  if (canCheck() && validity) refreshList(false,true);
+  else scheduleRetry();
+}
+function updatePage(rows,total,stamp=flagClock) {
   const list = $("list"), old = [...list.querySelectorAll(".message")];
   const previous = new Map(old.map(b=>[b.dataset.uid,b]));
   const scroll = list.scrollTop;
@@ -1250,16 +1387,19 @@ function updatePage(rows,total) {
   const focus = document.activeElement?.closest(".message")?.dataset.uid;
   const items = rows.map(m=>{
     const b = previous.get(String(m.uid));
-    const selected = active?.m.uid===m.uid;
-    if (selected) {
-      if (active.d.files?.length) m.attachment=true;
-      Object.assign(active.m,m);
-      updateActions(active.m);
-    }
+    const edit = seenEdits.get(m.uid);
+    if (edit && (edit.waiting || edit.stamp>stamp)) m.unread = edit.unread;
+    const selected = selectedUID===m.uid;
+    // Reuse the model captured by the click handler, including while the
+    // body is still loading or the button needs a different icon.
+    const model = selected && active ? active.m : b?.mail;
+    if (model?.attachment) m.attachment = true;
+    if (model) m = Object.assign(model,m);
+    if (selected && active) updateActions(m);
     if (b && b.classList.contains("unread")===m.unread &&
         !!b.querySelector(".star")===m.starred && !!b.querySelector(".paperclip")===!!m.attachment &&
         b.querySelector("time").textContent===dateOf(m)) return b;
-    const next = item(selected ? active.m : m);
+    const next = item(m);
     next.classList.toggle("active",selected);
     return next;
   });
@@ -1270,32 +1410,51 @@ function updatePage(rows,total) {
     const same = anchor && items.find(b=>b.dataset.uid===anchor.dataset.uid);
     list.scrollTop = same ? list.scrollTop+same.getBoundingClientRect().top-top : scroll;
   }
+  for (const [uid,edit] of seenEdits) {
+    if (!edit.waiting && edit.stamp<=stamp) seenEdits.delete(uid);
+  }
   pageCounts(total,rows.length);
 }
+let pageTotal = 0;
 function pageCounts(total,n) {
+  pageTotal = total;
   $("count").textContent = total<=30 ? total+" 封邮件" : (offset+1)+" – "+(offset+n)+" / "+total;
   $("prev").hidden = $("next").hidden = total<=30;
   $("prev").disabled = offset===0;
   $("next").disabled = offset+30>=total;
 }
-async function refreshList(manual=false) {
-  if (checking || changing || (!manual && !canSync())) return;
+async function refreshList(manual=false,recovery=false) {
+  if (checking || changing) {
+    if (manual || recovery) refreshQueued = true;
+    return;
+  }
   if (manual && !validity) return load();
-  const version = revision, pick = selection;
+  if (!manual && !(recovery ? canCheck() : canSync())) return;
+  const version = revision, stamp = flagClock, before = mutation;
   checking = true;
   if (manual) $("refreshBtn").disabled = true;
   try {
     const r = await api("list",{email,folder,filter,search,offset,background:!manual});
-    if (version!==revision || pick!==selection || changing || (!manual && !canSync())) return;
+    if (version!==revision) return;
+    // Changing the selection doesn't obsolete the folder list. A move or
+    // flag change does, so coalesce a single fresh read after it settles.
+    if (before!==mutation || changing) { refreshQueued = true; return; }
     if (r.error==="changed") return start();
-    if (manual && r.error==="auth" && !$("write").open) return showForm(describe(r.error));
+    if (r.error==="auth") {
+      cancelRetry();
+      authFailed = true;
+      if (manual && !$("write").open) return showForm(describe(r.error));
+      return toast(describe(r.error));
+    }
     if (r.error) {
+      if (r.error==="network") scheduleRetry();
+      else cancelRetry();
       if (manual) toast(describe(r.error));
       return;
     }
     if (r.validity!==validity) return load();
     const rows = r.messages || [];
-    if (!rows.length && offset) {offset=0; return load();}
+    if (!rows.length && offset) {offset=Math.max(0,offset-30); return load();}
     allowMove=!!r.move;
     allowFlags=!!r.flags;
     if (manual && r.folders?.length) {
@@ -1304,26 +1463,49 @@ async function refreshList(manual=false) {
       $("folders").value = folder;
     }
     lastCheck = Date.now();
-    updatePage(rows,r.total || 0);
+    authFailed = false;
+    updatePage(rows,r.total || 0,stamp);
+    if (failedRead && failedRead.pick===selection) {
+      if (document.querySelector("dialog[open]")) return scheduleRetry();
+      const {m,button} = failedRead;
+      const row = $("list").querySelector('[data-uid="'+m.uid+'"]') || button;
+      // A successful list does not mean the body can be read yet.
+      // Preserve the backoff until that specific read succeeds.
+      cancelRetry(false);
+      read(row.mail || m,row);
+    } else cancelRetry();
   } catch {
-    if (manual && version===revision) toast(messages.network);
+    if (version!==revision) return;
+    scheduleRetry();
+    if (manual) toast(messages.network);
   } finally {
     checking=false;
     if (manual && version===revision) $("refreshBtn").disabled=false;
+    flushRefresh();
   }
 }
 setInterval(()=>refreshList(),120000);
-setInterval(checkSession,45000);
+let lastTick = Date.now();
+setInterval(()=>{
+  const now = Date.now(), woke = now-lastTick>75000;
+  lastTick = now;
+  if (woke && now-lastCheck>=15000) resumeInbox(true);
+  else checkSession();
+},45000);
 $("write").addEventListener("close",()=>{clearDrop();checkSession();});
-async function resumeInbox() {
+document.addEventListener("close",()=>{if (reconnect) recoverPage();},true);
+async function resumeInbox(woke=false) {
+  const version = revision;
   await checkSession();
-  if (canSync() && Date.now()-lastCheck>=15000) refreshList();
+  if (version!==revision) return;
+  if (reconnect || (woke && Date.now()-lastCheck>=15000)) recoverPage(woke);
+  else if (canSync() && Date.now()-lastCheck>=15000) refreshList();
   if (!updateState) backgroundUpdate();
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) resumeInbox();
 });
-window.addEventListener("online",()=>{if (!retryInbox && canSync()) refreshList();});
+window.addEventListener("online",()=>recoverPage(true));
 window.addEventListener("pagehide", clearMail);
 window.addEventListener("pageshow", e => {if (e.persisted) start();});
 start();

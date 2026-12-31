@@ -27,7 +27,22 @@ const (
 type sectionPart struct {
 	path      []int
 	size      int64
+	encoding  string
 	deferFile bool
+}
+
+func (p sectionPart) describeSize(f *file) {
+	if !p.deferFile || p.size <= 0 {
+		return
+	}
+	switch p.encoding {
+	case "7bit", "8bit", "binary":
+		f.Size = p.size
+	case "base64":
+		// IMAP counts wire bytes. Line wrapping and padding vary by
+		// sender, so never use this estimate to reject a message.
+		f.Approx = (p.size - 2*(p.size/78)) * 3 / 4
+	}
 }
 
 func hasAttachment(tree imap.BodyStructure) bool {
@@ -97,7 +112,7 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 				text = true
 			}
 		}
-		parts = append(parts, sectionPart{path: slices.Clone(path), size: size, deferFile: skip})
+		parts = append(parts, sectionPart{path: slices.Clone(path), size: size, encoding: strings.ToLower(p.Encoding), deferFile: skip})
 		return true
 	})
 	if unsupported || !text || skipped < 128<<10 || inline > rawLimit-1<<20 {

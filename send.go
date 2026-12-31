@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/smtp"
 	"net/textproto"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -227,6 +228,19 @@ func smtpRejection(err error) string {
 		return "serverSize"
 	}
 	return "rejected"
+}
+
+// Keep only recent opaque request IDs in this host. A replay after a lost
+// response must never reach SMTP. Older tabs do not provide an ID.
+func (a *app) reserveSend(id string) bool {
+	if slices.Contains(a.sendIDs, id) {
+		return false
+	}
+	if len(a.sendIDs) == 32 {
+		a.sendIDs = a.sendIDs[1:]
+	}
+	a.sendIDs = append(a.sendIDs, id)
+	return true
 }
 
 func (a *app) submit(ctx context.Context, c credential, q request) response {

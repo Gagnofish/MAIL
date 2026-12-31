@@ -14,6 +14,7 @@ import (
 const maxInlineImages = 10 << 20
 
 type file struct {
+	Approx   int64 `json:"approx,omitempty"`
 	Size     int64 `json:"size,omitempty"`
 	embedded *picture
 	Name     string `json:"name"`
@@ -83,6 +84,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			clip = true
 			break
 		}
+		var consumed int64
 		if q.Op != "download" && err == nil && imageBytes < maxInlineImages {
 			id, loc := part.Header.Get("Content-ID"), part.Header.Get("Content-Location")
 			ct := strings.ToLower(part.Header.Get("Content-Type"))
@@ -90,6 +92,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			inBody = inBody || part.Header.Get("Content-Disposition") == ""
 			if (inBody || id != "" || loc != "") && (strings.HasPrefix(ct, "image/") || ((id != "" || loc != "") && strings.HasPrefix(ct, "application/octet-stream"))) {
 				data, readErr := io.ReadAll(io.LimitReader(part.Body, int64(maxInlineImages-imageBytes+1)))
+				consumed = int64(len(data))
 				imageBytes += len(data)
 				typ := pictureType(data)
 				if readErr == nil && typ != "" && imageBytes <= maxInlineImages {
@@ -138,6 +141,15 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			}
 			if q.Op == "download" && q.Part == i {
 				return legacyDownload(f, part.Body)
+			}
+			// Count already available small parts only. Deferred payloads
+			// get their server metadata later, without fetching their body.
+			if q.Op != "download" && len(raw) <= splitThreshold {
+				if n, err := io.Copy(io.Discard, part.Body); err == nil {
+					f.Size = consumed + n
+				}
+			} else if f.embedded != nil {
+				f.Size = int64(len(f.embedded.Data))
 			}
 			d.Files = append(d.Files, f)
 		}

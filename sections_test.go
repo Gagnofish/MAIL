@@ -93,6 +93,9 @@ func TestSelectiveOpen(t *testing.T) {
 		if err != nil || r.View == nil || r.Body != "First" || len(r.Mail.Files) != 1 || r.Mail.Files[0].Name != name || r.Mail.Files[0].Part != sectionOffset+3 || r.Mail.Reply != "from@example.org" || r.Mail.ID != "id@example.org" || r.Clipped || len(r.View.Images) != 1 || len(r.View.Remote) != 1 {
 			t.Fatalf("open failed %v: %+v, %+v", err, r, r.Mail)
 		}
+		if f := r.Mail.Files[0]; f.Size != 0 || f.Approx < int64(len(payload))*95/100 || f.Approx > int64(len(payload)) {
+			t.Fatalf("unexpected deferred file estimate %d / %d", f.Size, f.Approx)
+		}
 		if r.View.Ticket == oldTicket || !strings.Contains(r.View.HTML, r.View.Images[0].Key) || !strings.Contains(r.View.HTML, r.View.Remote[0]) || r.View.remote[0].key != r.View.Remote[0] {
 			t.Fatal("stale view keys")
 		}

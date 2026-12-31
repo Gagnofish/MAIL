@@ -12,6 +12,9 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	Staged      string    `json:"staged,omitempty"`
+	At          uint32    `json:"at,omitempty"`
+	SendID      string    `json:"sendID,omitempty"`
 	Chunked     bool      `json:"chunked,omitempty"`
 	Block       []byte    `json:"block,omitempty"`
 	Background  bool      `json:"background,omitempty"`
@@ -35,7 +38,8 @@ type request struct {
 }
 
 type response struct {
-	Estimated  int64 `json:"estimated,omitempty"`
+	Staged     string `json:"staged,omitempty"`
+	Estimated  int64  `json:"estimated,omitempty"`
 	viewCtx    context.Context
 	Next       string `json:"next,omitempty"`
 	Progress   int    `json:"progress,omitempty"`
@@ -98,6 +102,7 @@ type inbox interface {
 }
 
 type app struct {
+	sendIDs []string
 	upload  *uploadBuffer
 	updates *updater
 	cache   *imageCache
@@ -205,7 +210,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.Compose == nil {
 			return fail("input")
 		}
-	case "read", "download", "change", "pictures", "cancelPictures", "hint":
+	case "read", "download", "stageAttachment", "change", "pictures", "cancelPictures", "hint":
 		if q.UID == 0 || q.Validity == 0 {
 			return fail("missing")
 		}
@@ -256,6 +261,14 @@ func (a *app) handle(ctx context.Context, q request) response {
 		}
 		return response{}
 	case "send", "draft":
+		if q.Op == "send" && q.SendID != "" {
+			if len(q.SendID) > 64 {
+				return fail("input")
+			}
+			if !a.reserveSend(q.SendID) {
+				return fail("uncertain")
+			}
+		}
 		if q.Ticket != "" {
 			if a.upload == nil || a.upload.ticket != q.Ticket {
 				return fail("attachment")
@@ -296,6 +309,13 @@ func (a *app) handle(ctx context.Context, q request) response {
 	if q.Op == "read" {
 		a.stopPictures()
 	}
+	stage := q.Op == "stageAttachment"
+	if stage {
+		if !a.canStage(q) {
+			return fail("attachment")
+		}
+		q.Op, q.Chunked = "download", true
+	}
 	// Retry only safe reads on stale connections. Setting Seen is idempotent.
 	reused := a.box != nil && q.Op != "change"
 	for {
@@ -308,6 +328,9 @@ func (a *app) handle(ctx context.Context, q request) response {
 		}
 		r, err := a.box.query(q)
 		if err == nil {
+			if stage {
+				return a.stageBlock(q, r)
+			}
 			if r.syncSeen != nil {
 				a.receipt++
 				r.Receipt = a.receipt

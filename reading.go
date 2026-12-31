@@ -319,7 +319,11 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 			detailsCopy := *r.Mail
 			detailsCopy.Files = slices.Clone(r.Mail.Files)
 			for i := range detailsCopy.Files {
-				detailsCopy.Files[i].Part += sectionOffset
+				f := &detailsCopy.Files[i]
+				if f.Part >= 1 && f.Part <= len(b.parts) {
+					b.parts[f.Part-1].describeSize(f)
+				}
+				f.Part += sectionOffset
 			}
 			r.Mail = &detailsCopy
 		}

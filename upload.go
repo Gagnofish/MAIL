@@ -85,3 +85,35 @@ func (a *app) bindUpload(q request) bool {
 	}
 	return len(data) == 0
 }
+
+// During forwarding, offset/ticket identify the incoming MIME stream,
+// at/staged the combined outgoing payload, including any previous files.
+func (a *app) canStage(q request) bool {
+	if q.Part < 1 || q.At < q.Offset || (q.Offset == 0) != (q.Ticket == "") {
+		return false
+	}
+	if q.Staged == "" {
+		return q.At == 0
+	}
+	return a.upload != nil && a.upload.ticket == q.Staged && uint32(len(a.upload.data)) == q.At
+}
+
+func (a *app) stageBlock(q request, r response) response {
+	if r.Error != "" {
+		return fail(r.Error)
+	}
+	if r.File == nil || r.File.Part != q.Part || !a.canStage(q) {
+		return fail("attachment")
+	}
+	f := r.File
+	if len(f.Data) > 0 {
+		ack := a.acceptBlock(request{Ticket: q.Staged, Offset: q.At, Block: f.Data})
+		if ack.Error != "" {
+			return ack
+		}
+		q.Staged = ack.Next
+	}
+	// Only the name, byte count and progress cross the native pipe.
+	return response{File: &file{Name: f.Name, Part: f.Part, Size: int64(len(f.Data))},
+		Progress: r.Progress, Next: r.Next, Staged: q.Staged}
+}

@@ -306,3 +306,88 @@ func TestSizeEstimateWithoutFileContents(t *testing.T) {
 		t.Fatal("bad size accepted")
 	}
 }
+
+type forwardInbox struct {
+	m    mailbox
+	data []byte
+}
+
+func (b *forwardInbox) close() { b.m.stopDownload() }
+func (b *forwardInbox) query(q request) (response, error) {
+	if q.Op != "download" || !q.Chunked || q.UID != 7 || q.Validity != 42 {
+		return fail("input"), nil
+	}
+	if q.Ticket != "" {
+		return b.m.continueDownload(q)
+	}
+	return b.m.openDownload(q, bytes.NewReader(b.data), 1, func() int { return 50 })
+}
+
+func TestForwardMixedFiles(t *testing.T) {
+	ctx := context.Background()
+	v := &testVault{c: credential{testAddress, dummy, 1}}
+	b := &forwardInbox{}
+	a := &app{vault: v, account: testAddress, version: 1, box: b}
+	defer a.disconnect()
+	head := []byte("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=file.bin\r\n\r\n")
+	q := request{Op: "stageAttachment", Email: testAddress, UID: 7, Validity: 42, Part: 1}
+	local := []byte("local")
+	r := a.handle(ctx, request{Op: "upload", Email: testAddress, Block: local})
+	q.At, q.Staged = uint32(len(local)), r.Next
+	data := bytes.Repeat([]byte("abc"), transferBlock/3)
+	b.data = append(head, data...)
+	r = a.handle(ctx, q)
+	if r.File == nil || r.File.Size != transferBlock || r.File.Data != nil || r.Staged != q.Staged || r.Next == "" {
+		t.Fatalf("missing metadata or leaked data: %s", r.Error)
+	}
+	if raw := r.encode(ctx); len(raw) > 300 || bytes.Contains(raw, []byte("\"data\"")) {
+		t.Fatal("forwarded content escaped to UI")
+	}
+	q.Ticket, q.Offset = r.Next, transferBlock
+	if r = a.handle(ctx, q); r.Error != "attachment" {
+		t.Fatal("accepted stale combined offset")
+	}
+	q.At += transferBlock
+	r = a.handle(ctx, q)
+	if r.Error != "" || r.Next != "" || r.File == nil || r.File.Size != 0 || r.Staged != q.Staged {
+		t.Fatal("lost final empty block")
+	}
+	q.Ticket, q.Offset = "", 0
+	b.data = head
+	r = a.handle(ctx, q)
+	if r.Error != "" || r.Staged != q.Staged || r.File == nil || r.File.Size != 0 {
+		t.Fatal("empty file failed")
+	}
+	last := []byte("last")
+	r = a.handle(ctx, request{Op: "upload", Email: testAddress, Block: last, Ticket: q.Staged, Offset: q.At})
+	if r.Error != "" {
+		t.Fatal(r.Error)
+	}
+	d := &outgoing{Files: []file{{Size: 5}, {Size: transferBlock}, {}, {Size: 4}}}
+	if !a.bindUpload(request{Ticket: q.Staged, Compose: d}) || !bytes.Equal(d.Files[0].Data, local) ||
+		!bytes.Equal(d.Files[1].Data, data) || len(d.Files[2].Data) != 0 || !bytes.Equal(d.Files[3].Data, last) {
+		t.Fatal("mixed file boundaries changed")
+	}
+	v.c.version++
+	if r = a.handle(ctx, q); r.Error != "attachment" || a.upload != nil {
+		t.Fatal("stale forward survived account change")
+	}
+}
+
+func TestForwardSizes(t *testing.T) {
+	raw := []byte("Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=a\r\nContent-Transfer-Encoding: base64\r\n\r\nYWJjZA==")
+	r := parseMail(raw, false, request{Op: "read"})
+	if r.Mail == nil || len(r.Mail.Files) != 1 || r.Mail.Files[0].Size != 4 {
+		t.Fatal("expected decoded file size")
+	}
+	for _, enc := range []string{"7bit", "binary", "quoted-printable", "base64"} {
+		p := sectionPart{deferFile: true, encoding: enc, size: 7800}
+		var f file
+		p.describeSize(&f)
+		if enc == "base64" && (f.Approx != 5700 || f.Size != 0) ||
+			enc == "quoted-printable" && (f.Size != 0 || f.Approx != 0) ||
+			(enc == "7bit" || enc == "binary") && f.Size != 7800 {
+			t.Fatalf("misclassified %s size", enc)
+		}
+	}
+}

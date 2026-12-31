@@ -140,7 +140,10 @@ func (m *mailbox) query(q request) (response, error) {
 			match := func(k string) imap.SearchCriteria {
 				return imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: k, Value: q.Search}}}
 			}
-			criteria.Or = [][2]imap.SearchCriteria{{match("From"), match("Subject")}}
+			pair := func(a, b string) imap.SearchCriteria {
+				return imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{match(a), match(b)}}}
+			}
+			criteria.Or = [][2]imap.SearchCriteria{{pair("From", "Subject"), pair("To", "Cc")}}
 		}
 		data, err := m.c.UIDSearch(&criteria, nil).Wait()
 		if err != nil {

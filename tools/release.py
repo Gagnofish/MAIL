@@ -95,10 +95,13 @@ def main(tag):
         return  # Historical draft uploads keep their existing release notes.
     (out / "RELEASE.md").write_text(
         "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
-        "- 点开已经预读好的邮件即可看正文。图片优先加载屏幕内的部分，切换邮件后停止旧图请求。\n"
-        "- 刷新和加星标会保留阅读位置。切回收件箱会检查新邮件，写信时不会因后台凭据检查清空正文和附件。\n"
-        "- 回形针表示邮件带有附件。可直接拖入文件或按 Ctrl+V 粘贴截图，发送前能看到整封邮件的预估大小。\n\n"
-        "普通邮件仍按 [Apple 的 20 MB 整封上限](https://support.apple.com/zh-cn/102198)核对。\n\n"
+        "- 在“已发送”里回复会填入原收件人。搜索现在也能匹配收件人和抄送地址。\n"
+        "- 发送结果不确定时，再次发送需要确认。断网恢复后不会自动补发。\n"
+        "- 刷新期间可以继续切换邮件，每封邮件单独确认已读。移动、归档和移到废纸篓后只更新相关行。\n"
+        "- 转发时，原附件由本机程序直接准备，浏览器只接收文件信息和进度。可以提前查看可用的大小估算。\n"
+        "- 网络恢复或电脑唤醒后自动尝试同步当前文件夹，保留搜索条件。\n\n"
+        "普通邮件仍按 [Apple 的 20 MB 整封上限](https://support.apple.com/zh-cn/102198)核对。"
+        f"[查看模拟测试](https://github.com/Gagnofish/MAIL/blob/{tag}/PERFORMANCE.md)\n\n"
         f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"
         f" · [MAIL-arm64.exe（ARM64）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL-arm64.exe)\n\n"
         "1. 双击下载的程序。首次设置会将扩展目录复制到剪贴板，并打开 Edge 扩展页。\n"

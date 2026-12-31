@@ -156,3 +156,20 @@ func TestNativeFrames(t *testing.T) {
 		t.Fatal("extra frame")
 	}
 }
+
+func TestSendReplay(t *testing.T) {
+	a := &app{vault: &testVault{c: credential{testAddress, dummy, 1}}}
+	defer a.disconnect()
+	// An invalid recipient stops the first request before any network I/O.
+	q := request{Op: "send", Email: testAddress, SendID: "one", Compose: &outgoing{To: "invalid"}}
+	if r := a.handle(context.Background(), q); r.Error != "recipient" {
+		t.Fatal(r.Error)
+	}
+	if r := a.handle(context.Background(), q); r.Error != "uncertain" {
+		t.Fatal("replay reached sender", r.Error)
+	}
+	q.SendID = "different"
+	if r := a.handle(context.Background(), q); r.Error != "recipient" {
+		t.Fatal("different action blocked", r.Error)
+	}
+}

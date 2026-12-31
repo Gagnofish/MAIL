@@ -74,7 +74,7 @@
         <button id="refreshBtn" title="刷新" aria-label="刷新"><svg><use href="#refresh"/></svg></button>
       </div>
       <form id="find" hidden>
-        <input id="query" type="search" maxlength="80" placeholder="发件人或主题" aria-label="搜索发件人或主题" autocomplete="off">
+        <input id="query" type="search" maxlength="80" placeholder="发件人、收件人或主题" aria-label="搜索发件人、收件人、抄送或主题" autocomplete="off">
         <select id="filter" aria-label="筛选"><option value="">全部</option><option value="unread">未读</option><option value="starred">已标记</option></select>
         <button type="submit">查找</button>
       </form>
@@ -138,6 +138,11 @@
     <button id="draft">存为新草稿</button>
     <button class="primary" id="send">发送</button>
   </div>
+</dialog>
+<dialog id="resend" aria-labelledby="resendTitle" aria-describedby="resendInfo">
+  <h2 id="resendTitle">上次发送结果未确认</h2>
+  <p id="resendInfo">对方可能已经收到这封邮件。建议先检查“已发送”，再次发送可能造成重复。</p>
+  <div class="buttons"><button id="cancelResend" class="primary" autofocus>返回写信</button><button id="doResend">仍要发送</button></div>
 </dialog>
 <dialog id="choose">
   <h2>移到文件夹</h2>
