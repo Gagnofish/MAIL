@@ -33,7 +33,7 @@ async function check(legacy) {
   const workerCode = fs.readFileSync(file);
   const installed = fs.readFileSync(manifest);
   if (legacy) {
-    fs.writeFileSync(file,'chrome.runtime.onInstalled.addListener(()=>{});');
+    fs.writeFileSync(file,'chrome.runtime.onInstalled.addListener(()=>{}); globalThis.legacyVersion=chrome.runtime.getManifest().version;');
     fs.writeFileSync(manifest,JSON.stringify({...JSON.parse(installed),version:"1.10.0"}));
   }
   const context = await chromium.launchPersistentContext(join(base,legacy?"old-profile":"profile"),{
@@ -46,7 +46,14 @@ async function check(legacy) {
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
     assert.equal(worker.url(), new URL("open.js",bookmark).href);
     if (legacy) {
-      assert.equal(await worker.evaluate(()=>chrome.runtime.getManifest().version),"1.10.0");
+      // Edge can report the worker before the extension bindings are ready.
+      // Do not swap files until the legacy script has actually run.
+      let version;
+      for (let attempt=0; attempt<100 && !version; ++attempt) {
+        version=await worker.evaluate(()=>globalThis.legacyVersion);
+        if (!version) await new Promise(done=>setTimeout(done,50));
+      }
+      assert.equal(version,"1.10.0");
       fs.writeFileSync(file,workerCode);
       fs.writeFileSync(manifest,installed);
     }
