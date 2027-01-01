@@ -1,12 +1,8 @@
 # MAIL
 
-**1.10.1 测试版**　供验证本机阅读、网页翻译和图片加载。下方的 GitHub 下载链接指向已发布的 1.10.0 正式版。测试版不通过正式渠道自动推送。
-
-已有收藏夹的用户请关闭全部 MAIL 标签页，双击对应架构的测试程序一次。它会更新本机安装文件。在 Edge 扩展管理页找到 MAIL，点一次“重新加载”，再点原收藏。无需退出账户或重新收藏。
-
 在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-**正式版 1.10**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.10.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.10.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.10.0/SHA256SUMS.txt)
+**正式版 1.10.1**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/SHA256SUMS.txt)
 
 ![MAIL 浅色模式，左侧是收件箱，右侧显示带有雪山、帆船插画的图文邮件](docs/screenshots/inbox.png)
 
@@ -18,7 +14,7 @@
 
 ## 安装
 
-**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。使用 1.6 或更新收藏夹版的用户可以直接在 MAIL 内[更新](#更新)。
+**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。使用 1.6 或更新收藏夹版的用户可以直接在 MAIL 内[更新](#更新)。
 
 1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
 2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
@@ -42,7 +38,7 @@ MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。�
 
 ## 更新
 
-**使用 1.6 或更新的收藏夹版**，正常打开 MAIL 即可自动检查。想立即升级，可以点右上角“更新” → “检查更新” → “立即更新”。更新完成后，正常关闭所有 MAIL 标签页，再点原收藏即可。保留已有登录，无需重装扩展。
+**使用 1.6 或更新的收藏夹版**，正常打开 MAIL 即可自动检查。想立即升级，可以点右上角“更新” → “检查更新” → “立即更新”。更新完成后，正常关闭所有 MAIL 标签页，再点原收藏即可。保留已有登录，无需重装扩展。请继续使用原收藏，临时的 127.0.0.1 地址会随标签页关闭失效。
 
 **从 1.5 升级**，直接关闭所有 MAIL 标签页，不要点“退出”。双击本页上方对应的 EXE，在 `edge://extensions` 找到 MAIL，点一次“重新加载”。原收藏和 Windows 凭据仍然有效。
 
@@ -60,9 +56,9 @@ MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。�
 - Edge 通过本机消息按需启动 MAIL.exe，专用密码只在扩展登录页输入。登录后同一标签页会打开本机阅读页。每个阅读页独立监听 127.0.0.1 的随机端口，使用一次性启动码换取当前会话令牌，关闭对应标签页后结束监听。扩展只申请 nativeMessaging 权限，不读取收藏夹。MAIL 不修改开机启动项或浏览器安全策略。Edge 可能提示你检查开发人员模式扩展。
 - 如需临时使用便携模式，可以在命令行运行 `MAIL.exe --portable`。每次启动都会生成临时的 127.0.0.1 地址和令牌，该模式要手动启动程序。请勿直接打开包内的 HTML 文件。
 
-## 网页翻译测试
+## 网页翻译
 
-1. 从原收藏打开 MAIL。确认地址是本机的 127.0.0.1，打开英文邮件后，使用简约翻译的“网页翻译”。请只授权你信任的翻译扩展访问本机网页。具有访问权限的扩展可能读取邮件和网页会话，翻译服务也可能收到正文。
+1. 从原收藏打开 MAIL。在地址栏显示本机地址 127.0.0.1 后，打开外文邮件，使用翻译扩展的“网页翻译”。不同扩展对本机地址的支持可能不同。请只授权你信任的翻译扩展访问本机网页。具有访问权限的扩展可能读取邮件和网页会话，翻译服务也可能收到正文。
 2. 普通图文邮件会在隔离框架里解析排版，随后在阅读页重建文字、链接和图片。原始脚本、样式表、表单和事件不会复制到阅读页。异常或复杂的排版会保留隔离视图。若插件只翻译标题，点“•••”里的“显示纯文本”后再翻译。
 3. 需要保留原来的扩展阅读模式时，可以打开 chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html#private 。此入口不启动本机网页，不支持其他扩展的网页翻译。
 
