@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"html"
 	"io"
 	"strconv"
 	"strings"
@@ -68,10 +67,10 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 	if d.Reply == "" {
 		d.Reply = list("From")
 	}
-	var plain, rich, location string
+	var body []bodyPiece
+	var plainBytes, richBytes int
 	parts := map[string]*picture{}
 	imageBytes := 0
-	var inline []*picture
 	clip := incomplete
 	for i := 1; ; i++ {
 		part, err := r.NextPart()
@@ -98,7 +97,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 				if readErr == nil && typ != "" && imageBytes <= maxInlineImages {
 					p := &picture{Type: typ, Data: data, location: loc}
 					if inBody {
-						inline = append(inline, p)
+						body = append(body, bodyPiece{index: i, photo: p})
 					}
 					if id != "" {
 						parts[partID(id)] = p
@@ -118,17 +117,27 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			if typ != "text/plain" && typ != "text/html" {
 				continue
 			}
-			b, _ := io.ReadAll(io.LimitReader(part.Body, 1<<20))
-			if len(b) >= 1<<20 {
+			// Apply the existing decoding budget across all pieces of each
+			// representation, not once for every MIME part.
+			used := &plainBytes
+			if typ == "text/html" {
+				used = &richBytes
+			}
+			left := (1 << 20) - *used
+			b, readErr := io.ReadAll(io.LimitReader(part.Body, int64(left+1)))
+			if readErr != nil || len(b) > left {
 				clip = true
+				b = b[:min(len(b), left)]
 			}
+			*used += len(b)
 			s := strings.TrimSpace(string(b))
-			if typ == "text/plain" && plain == "" {
-				plain = s
+			if s == "" {
+				continue
 			}
-			if typ == "text/html" && rich == "" {
-				rich = s
-				location = part.Header.Get("Content-Location")
+			if typ == "text/plain" {
+				body = append(body, bodyPiece{index: i, plain: s})
+			} else {
+				body = append(body, bodyPiece{index: i, rich: s, location: h.Get("Content-Location")})
 			}
 		case *mail.AttachmentHeader:
 			if incomplete || err != nil {
@@ -158,30 +167,36 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 	if q.Op == "download" {
 		return fail("missing")
 	}
-	if plain == "" {
-		plain = plainHTML(rich)
-	}
-	// A phone can send an inline photo alongside plain text with no HTML
-	// or CID reference. Render that case without interpreting the text as HTML.
-	if rich == "" && len(inline) > 0 {
-		rich = `<div style="white-space:pre-wrap">` + html.EscapeString(short(plain, textLimit)) + `</div>`
-	}
+	plain, rich, location := composeBody(raw, r, body)
 	v := renderMail(rich, location, parts)
-	if v != nil && len(inline) > 0 {
+	if v != nil {
 		var photos strings.Builder
-		for _, p := range inline {
-			if p.Key != "" {
+		var positions []string
+		for _, piece := range body {
+			p := piece.photo
+			if p == nil {
 				continue
 			}
-			p.Key = "mailasset-" + v.Ticket + "-i" + strconv.Itoa(len(v.Images))
-			v.Images = append(v.Images, *p)
-			photos.WriteString(`<img style="display:block;max-width:100%;height:auto;margin:12px auto" src="` + p.Key + `" alt="">`)
+			var image string
+			if p.Key == "" {
+				p.Key = "mailasset-" + v.Ticket + "-i" + strconv.Itoa(len(v.Images))
+				v.Images = append(v.Images, *p)
+				image = `<img style="display:block;max-width:100%;height:auto;margin:12px auto" src="` + p.Key + `" alt="">`
+			}
+			if piece.marker != "" {
+				positions = append(positions, piece.marker, image)
+			} else {
+				photos.WriteString(image)
+			}
 		}
-		if end := strings.LastIndex(v.HTML, "</body>"); end >= 0 && photos.Len() > 0 {
-			v.HTML = v.HTML[:end] + photos.String() + v.HTML[end:]
+		if len(positions) != 0 {
+			v.HTML = strings.NewReplacer(positions...).Replace(v.HTML)
 		}
-	}
-	if v != nil {
+		if photos.Len() > 0 {
+			if end := strings.LastIndex(v.HTML, "</body>"); end >= 0 {
+				v.HTML = v.HTML[:end] + photos.String() + v.HTML[end:]
+			}
+		}
 		// Referenced MIME images are already visible in the message.
 		kept := d.Files[:0]
 		for _, f := range d.Files {

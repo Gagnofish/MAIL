@@ -97,7 +97,7 @@ func (m *mailbox) cachedPage(q request) (response, bool) {
 	r := m.listResponse(box, p.total)
 	r.Messages = slices.Clone(p.messages)
 	r.Cached = true
-	r.Partial = q.Offset == 0 && len(m.cache.structures) > 0
+	r.Partial = q.Offset == 0 && (len(m.cache.structures) > 0 || m.applyFolders != nil)
 	m.activate(r.Messages, false)
 	return r, true
 }

@@ -6,27 +6,27 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // A prepared body contains only sanitized markup and embedded parts. It
 // cannot initiate network requests, change flags, or issue picture tickets.
 type preparedLetter struct {
 	once sync.Once
-	data *response
+	data atomic.Pointer[response]
 }
 
 const maxPrepared = 512 << 10
 
-func (b *cachedLetter) prepare() response {
-	decode := func() response {
-		return parseMail(b.raw, false, request{Op: "read"})
-	}
+// Preloading only needs the immutable parse. Copying the HTML to issue
+// a throwaway image ticket would also delay the next body in the batch.
+func (b *cachedLetter) prime() *response {
 	if b.ready == nil {
-		return decode()
+		return nil
 	}
 	var freshlyParsed *response
 	b.ready.once.Do(func() {
-		r := decode()
+		r := parseMail(b.raw, false, request{Op: "read"})
 		freshlyParsed = &r
 		n := len(r.Body)
 		if r.View != nil {
@@ -39,16 +39,23 @@ func (b *cachedLetter) prepare() response {
 			}
 		}
 		if n <= maxPrepared && r.Error == "" {
-			b.ready.data = &r
+			b.ready.data.Store(&r)
 		}
 	})
-	if b.ready.data != nil {
-		return b.ready.data.freshView()
+	return freshlyParsed
+}
+
+func (b *cachedLetter) prepare() response {
+	if b.ready != nil {
+		fresh := b.prime()
+		if r := b.ready.data.Load(); r != nil {
+			return r.freshView()
+		}
+		if fresh != nil {
+			return *fresh
+		}
 	}
-	if freshlyParsed != nil {
-		return *freshlyParsed
-	}
-	return decode()
+	return parseMail(b.raw, false, request{Op: "read"})
 }
 
 // Re-key the view for each open. A later request cannot reuse a ticket
@@ -88,7 +95,7 @@ func prepareRecent(recent []cachedLetter) {
 	}
 	go func() {
 		for _, b := range recent {
-			b.prepare()
+			b.prime()
 		}
 	}()
 }

@@ -47,14 +47,15 @@ type request struct {
 }
 
 type response struct {
-	RetryMS    int64  `json:"retryMS,omitempty"`
-	Partial    bool   `json:"partial,omitempty"`
-	Cached     bool   `json:"cached,omitempty"`
-	Purge      bool   `json:"purge,omitempty"`
-	Star       bool   `json:"star,omitempty"`
-	Separator  string `json:"separator,omitempty"`
-	Staged     string `json:"staged,omitempty"`
-	Estimated  int64  `json:"estimated,omitempty"`
+	Previews   map[uint32]string `json:"previews,omitempty"`
+	RetryMS    int64             `json:"retryMS,omitempty"`
+	Partial    bool              `json:"partial,omitempty"`
+	Cached     bool              `json:"cached,omitempty"`
+	Purge      bool              `json:"purge,omitempty"`
+	Star       bool              `json:"star,omitempty"`
+	Separator  string            `json:"separator,omitempty"`
+	Staged     string            `json:"staged,omitempty"`
+	Estimated  int64             `json:"estimated,omitempty"`
 	viewCtx    context.Context
 	Next       string `json:"next,omitempty"`
 	Progress   int    `json:"progress,omitempty"`
@@ -86,6 +87,8 @@ type response struct {
 }
 
 type summary struct {
+	Answered   bool `json:"answered"`
+	Forwarded  bool `json:"forwarded"`
 	Attachment bool `json:"attachment,omitempty"`
 	parts      []sectionPart
 	size       int64
@@ -305,7 +308,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.Op == "expand" {
 			return m.expand(q)
 		}
-		return m.aheadFrom(q, a.prefetchSource(m, c, q))
+		return m.withPreviews(q, m.aheadFrom(q, a.prefetchSource(m, c, q)))
 	}
 	if q.Op == "pageHint" {
 		if m, ok := a.box.(*mailbox); ok && !m.prefetchPage(q) {
@@ -315,7 +318,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 	}
 	if q.Op == "hint" {
 		if m, ok := a.box.(*mailbox); ok {
-			return m.hintFrom(q, a.prefetchSource(m, c, q))
+			return m.withPreviews(q, m.hintFrom(q, a.prefetchSource(m, c, q)))
 		}
 		return response{}
 	}

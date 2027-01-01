@@ -132,7 +132,7 @@ function clearMail() {
   $("inbox").classList.remove("reading");
   document.querySelector("article").hidden = true;
   $("empty").hidden = false;
-  for (const id of ["name","subject","body","from","time","email","recipients"]) $(id).textContent = "";
+  for (const id of ["name","subject","body","from","time","email","recipients","initial"]) $(id).textContent = "";
 }
 function showForm(reason = "") {
   clearMail();
@@ -459,6 +459,10 @@ function dateOf(m,full=false) {
   const d=new Date(m.date*1000), today=new Date();
   if (isNaN(d) || d.getFullYear()<1900) return "";
   const kind=full?"full":d.toDateString()===today.toDateString()?"time":d.getFullYear()===today.getFullYear()?"day":"year";
+  if (!full && kind!=="time") {
+    today.setDate(today.getDate()-1);
+    if (d.toDateString()===today.toDateString()) return "昨天";
+  }
   if (!dates.has(kind)) {
     const options=full?{dateStyle:"medium",timeStyle:"short"}:kind==="time"?{hour:"2-digit",minute:"2-digit"}:
       {month:"short",day:"numeric",year:kind==="year"?"numeric":undefined};
@@ -528,6 +532,7 @@ function prepareMore(delay=210,attempt=0) {
     try {
       const r=await api("ahead",{email,folder,validity,offset,background:true});
       if (version!==revision || r.error) return;
+      updatePreviews(r);
       if (r.warning==="busy" || r.warning==="more") prepareMore(r.retryMS || 180,attempt+1);
     } catch {}
   },delay);
@@ -560,7 +565,8 @@ async function hintRows(rows,attempt=0) {
   const [uid,...uids]=rows.slice(0,5).map(b=>b.mail.uid);
   const version=revision;
   try {
-    const r=await api("hint",{email,folder,validity,uid,uids,background:true});
+    const r=await api("hint",{email,folder,validity,offset,uid,uids,background:true});
+    if (version===revision && !r.error) updatePreviews(r);
     if (r.warning==="busy" && attempt<4 && version===revision && cycle===hintCycle) {
       retryHint=setTimeout(()=>{
         if (version===revision && rows[0].isConnected) hintRows(rows,attempt+1);
@@ -598,27 +604,44 @@ function hintMessage(m,button) {
     if (!selecting) nearby(button);
   },28);
 }
+// Already-prepared text travels with existing background responses. Reserve
+// one line so late previews cannot move a row out from under the pointer.
+function setPreview(row,text) {
+  if (!row || !text || row.mail.preview===text) return;
+  row.mail.preview=text;
+  row.querySelector(".previewLine").textContent=text;
+}
+function updatePreviews(r) {
+  if (r.previews && !filter && !search && !fields.since && !fields.through) {
+    for (const row of listRows()) setPreview(row,r.previews[row.mail.uid]);
+  }
+}
 function item(m) {
   const button = element("div", "", m.unread ? "message unread" : "message");
   button.dataset.uid = m.uid;
   button.mail = m;
   button.commands=quickCommands();
   const top = element("div", "", "row");
-  for (const symbol of [m.starred && "star", m.attachment && "paperclip"].filter(Boolean)) {
-    const star = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    const use = document.createElementNS(star.namespaceURI, "use");
-    star.classList.add(symbol);
-    star.setAttribute("aria-hidden","true");
-    use.setAttribute("href","#"+symbol);
-    star.append(use);
-    top.append(star);
+  const statuses=[];
+  for (const [shown,icon,cls,label] of [
+    [m.answered,"reply","answered","已回复"],[m.forwarded,"forward","forwarded","已转发"],
+    [m.starred,"flag","star","旗标"],[m.attachment,"paperclip","paperclip","有附件"]
+  ]) {
+    if (!shown) continue;
+    const mark=symbol(icon);
+    mark.classList.add(cls);
+    mark.setAttribute("aria-hidden","true");
+    top.append(mark);
+    statuses.push(label);
   }
   const who = (["drafts","sent"].includes(role()) && m.to) || m.name || m.from || "未知发件人";
   const title = m.subject || "（无主题）";
   const open=element("button","","openRow");
-  open.setAttribute("aria-label", [m.unread?"未读":"",m.starred?"星标":"",m.attachment?"有附件":"",who,title].join(" "));
+  open.setAttribute("aria-label", [m.unread?"未读":"",...statuses,who,title].filter(Boolean).join(" "));
   top.append(element("bdi", who, "fromName"), element("time",dateOf(m)));
-  open.append(top,element("div",title,"titleLine"));
+  const preview=element("div",m.preview || "","previewLine");
+  preview.dir="auto";
+  open.append(top,element("div",title,"titleLine"),preview);
   button.append(open);
   addRowTools(button,m,title);
   button.onpointerenter = e => { if (e.pointerType === "mouse") hintMessage(m,button); };
@@ -779,7 +802,7 @@ document.addEventListener("keydown",e=>{
 function symbol(icon) {
   const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
   const use=document.createElementNS(svg.namespaceURI,"use");
-  use.setAttribute("href","#"+icon+"Icon");
+  use.setAttribute("href","#"+icon+(icon==="paperclip"?"":"Icon"));
   svg.setAttribute("aria-hidden","true");
   svg.append(use);
   return svg;
@@ -1256,7 +1279,7 @@ const relativeStyle = ("width min-width max-width height min-height max-height "
 const paintStyle = ("background-color background-position-x background-position-y background-repeat "+
   "background-size background-origin background-clip background-blend-mode").split(" ");
 const readingStyle = ("display box-sizing aspect-ratio box-shadow text-shadow "+
-  "font-family font-weight font-size font-style font-variant-caps letter-spacing word-spacing color "+
+  "font-family font-weight font-size font-style font-variant-caps font-kerning tab-size letter-spacing word-spacing color "+
   "text-align text-transform text-indent text-decoration-line text-decoration-style text-decoration-color "+
   "white-space overflow-wrap word-break direction unicode-bidi visibility opacity empty-cells "+
   "text-decoration-thickness text-underline-offset text-align-last text-overflow hyphens writing-mode "+
@@ -1383,10 +1406,14 @@ function setArtwork(v,src,dst,style) {
 // Only trusted property names and browser-computed values enter the rules.
 function styleWriter(v) {
   const sheet=v.styles?.sheet, pool=new Map();
+  // Keep generous leading for unstyled notes. A sender's typography also
+  // applies to bare text directly inside the body, not only its children.
+  const roomy=v.simple && !v.frame.contentDocument.querySelector(
+    '[style*="font-size" i],[style*="font:" i],[style*="line-height" i],[style*="line-clamp" i],font[size]');
   if (sheet) while (sheet.cssRules.length) sheet.deleteRule(sheet.cssRules.length-1);
   return (src,dst,css,saved,record)=>{
     const shared=sheet && src.localName!=="img";
-    let values, key;
+    let values, key, clamp;
     if (!saved) {
       const map=src.computedStyleMap();
       values=relativeStyle.map(prop=>map.get(prop)?.toString() ?? "");
@@ -1394,6 +1421,13 @@ function styleWriter(v) {
       for (const side of ["Top","Right","Bottom","Left"]) {
         const prop="border"+side;
         values.push(css[prop+"Style"]==="none" ? "none" : css[prop]);
+      }
+      // Chromium reports legacy vertical boxes as flow-root/inline-block.
+      // Preserve the clamp in the shared rule identity as well as its CSS.
+      if ((css.display==="flow-root" || css.display==="inline-block") &&
+          css.webkitBoxOrient==="vertical" && css.webkitLineClamp!=="none") {
+        clamp=css.webkitLineClamp;
+        values.push(clamp);
       }
       if (shared) key=(v.simple ? src.localName+!!src.closest("a[href]") : "")+values.join("\x00");
     } else key=saved;
@@ -1416,13 +1450,17 @@ function styleWriter(v) {
       for (const prop of relativeStyle) style.setProperty(prop,values[i++]);
       for (const prop of readingStyle) style.setProperty(prop,values[i++]);
       for (const side of ["Top","Right","Bottom","Left"]) style["border"+side]=values[i++];
+      if (clamp) {
+        style.display=css.display==="inline-block" ? "-webkit-inline-box" : "-webkit-box";
+        style.webkitBoxOrient="vertical";
+        style.webkitLineClamp=clamp;
+      }
       if (v.simple) {
         const color=css.color;
         if (src.closest("a[href]")) style.color="var(--accent)";
         else if (color==="rgb(0, 0, 0)") style.color="var(--text)";
         else if (/^rgb\((\d+), \1, \1\)$/.test(color)) style.color="var(--muted)";
-        if (css.lineHeight==="normal") style.lineHeight="1.55";
-        if (src.localName==="body") style.fontSize="16px";
+        if (roomy && css.lineHeight==="normal") style.lineHeight="1.55";
       }
     }
     const text=record?style.cssText:null;
@@ -1945,6 +1983,32 @@ function showPlain(text) {
   }
   setTimeout(()=>{if (first.isConnected) requestIdleCallback(finish,{timeout:160});},260);
 }
+function showRecipients(m,d) {
+  const box=$("recipients");
+  box.replaceChildren();
+  const showHidden=["sent","drafts"].includes(role());
+  const reply=d.reply && d.reply.toLowerCase()!==m.from?.toLowerCase() && d.reply;
+  for (const [title,list] of [["收件人",d.to],["抄送",d.cc],["密送",showHidden && d.bcc],["回复给",reply]]) {
+    if (!list) continue;
+    const line=element("div","");
+    const names=list.split(/,\s*/);
+    line.append(element("span",title+"："),element("bdi",names[0]));
+    if (names.length>1) {
+      const more=element("button","另 "+(names.length-1)+" 位","addresses");
+      more.type="button";
+      more.setAttribute("aria-expanded","false");
+      const rest=element("bdi","、"+names.slice(1).join("、"));
+      rest.hidden=true;
+      more.onclick=()=>{
+        rest.hidden=!rest.hidden;
+        more.setAttribute("aria-expanded",String(!rest.hidden));
+        more.textContent=rest.hidden?"另 "+(names.length-1)+" 位":"收起";
+      };
+      line.append(rest,more);
+    }
+    box.append(line);
+  }
+}
 async function read(m, button) {
   if (active?.m.uid===m.uid && active.key.folder===folder && active.key.validity===validity &&
       !m.unread && !reconnect && !failedRead && !active.clipped) {
@@ -1966,6 +2030,9 @@ async function read(m, button) {
   $("reader").scrollTop = 0;
   $("subject").textContent = m.subject || "（无主题）";
   $("name").textContent = m.name || m.from || "未知发件人";
+  const initials=(m.name || m.from || "").trim().split(/\s+/u);
+  $("initial").textContent=(initials[0].match(/[\p{L}\p{N}]/u)?.[0] || "?").toUpperCase()+
+    (initials.length>1 && /^[a-z]/i.test(initials[0]) ? (initials.at(-1).match(/^[a-z]/i)?.[0] || "").toUpperCase() : "");
   $("from").textContent = m.name ? m.from : "";
   $("time").textContent = dateOf(m,true);
   $("body").textContent = "";
@@ -2016,9 +2083,15 @@ async function read(m, button) {
       showRich(r.view,key);
     } else showPlain(active.body || "无纯文本正文");
     if (r.warning === "unseen") toast(messages.unseen);
-    $("recipients").textContent = [d.to && "收件人　"+d.to, d.cc && "抄送　"+d.cc].filter(Boolean).join("　");
+    showRecipients(m,d);
+    const row=$("list").querySelector('[data-uid="'+m.uid+'"]');
+    if (row && !row.mail.preview && active.body) {
+      setPreview(row,Array.from(active.body.slice(0,1024).replace(/[\p{Cf}]/gu,"").replace(/\s+/g," ").trim()).slice(0,96).join(""));
+    }
     for (const f of d.files || []) {
-      const b = element("button", "↓ " + f.name);
+      const size=f.size ? formatBytes(f.size) : f.approx ? "约 "+formatBytes(f.approx) : "";
+      const label="↓ "+f.name+(size?"　"+size:"");
+      const b = element("button",label);
       b.title = "下载 " + f.name;
       b.onclick = async () => {
         b.disabled = true;
@@ -2034,7 +2107,7 @@ async function read(m, button) {
           link.click();
           setTimeout(() => URL.revokeObjectURL(url),30000);
         } catch (e) {toast(e.message==="offline" ? messages.attachment : e.message);}
-        finally {b.disabled = false; b.textContent = "↓ " + f.name;}
+        finally {b.disabled = false; b.textContent = label;}
       };
       $("downloads").append(b);
     }
@@ -2112,6 +2185,7 @@ $("archiveOption").onclick=()=>{
   if (active || selecting) showCommands();
 };
 function listCommands(r) {
+  $("list").classList.toggle("withPreviews",["inbox","sent","archive"].includes(role()) && !filter && !search && !fields.since && !fields.through);
   allowFlags=!!r.flags;
   allowStar=!!r.star;
   allowMove=!!r.move;
@@ -2120,6 +2194,7 @@ function listCommands(r) {
   $("archiveOption").hidden=!allowMove || !special("archive");
   $("emptyTrash").hidden=!allowPurge;
   $("readFolder").hidden=!allowFlags;
+  $("folderBtn").hidden=!$("folderMenu").querySelector("button:not([hidden])");
   $("renameFolder").hidden=$("deleteFolder").hidden=role()!=="";
   if (active || selecting) showCommands();
 }
@@ -2466,8 +2541,10 @@ function replyTargets({m,d}) {
   }
   return {reply:reply.join(", "),to:reply.join(", "),cc:[...to,...cc].join(", ")};
 }
+let composeSource;
 let files = [], replyID = "", dirty = false, sending = false, uncertainSend = false;
 function resetWrite() {
+  composeSource=null;
   uncertainSend = false;
   files = [];
   replyID = "";
@@ -2594,6 +2671,9 @@ function compose(mode) {
   $("draft").hidden = !special("drafts");
   if (mode) {
     const {m,d,body,key} = active;
+    if (["reply","all","forward"].includes(mode)) {
+      composeSource={...key,change:mode==="forward"?"forwarded":"answered"};
+    }
     const title = m.subject || "";
     if (mode==="reply" || mode==="all") {
       const targets = replyTargets(active);
@@ -2701,6 +2781,17 @@ async function collectFiles(compose,stage) {
     }
   }
 }
+// Update only the originating row after a confirmed send. A later sync
+// gets the server flags. Never treat a rendering error as a failed send.
+function showReplyStatus(original) {
+  if (original.folder!==folder || original.validity!==validity || original.email!==email) return;
+  const row=$("list").querySelector('[data-uid="'+original.uid+'"]');
+  if (!row) return;
+  row.mail[original.change]=true;
+  const replacement=item(row.mail);
+  replacement.classList.toggle("active",selectedUID===original.uid);
+  row.replaceWith(replacement);
+}
 async function submit(draft,confirmed=false) {
   if (sending || $("resend").open || !$("write").open) return;
   if (overLimit || tooLarge()) {
@@ -2723,13 +2814,15 @@ async function submit(draft,confirmed=false) {
     if (email!==sender) throw new Error(messages.changed);
     const sendID = draft ? undefined : crypto.randomUUID();
     submitted = true;
-    const r = await api(draft?"draft":"send",{email:sender,compose,ticket:stage.ticket,sendID});
+    const original=draft ? null : composeSource;
+    const r = await api(draft?"draft":"send",{...original,email:sender,compose,ticket:stage.ticket,sendID});
     if (r.error) {
       if (!draft && r.error==="uncertain") uncertainSend = true;
       return writeStatus(describe(r.error));
     }
     $("write").close();
     resetWrite();
+    if (original) queueMicrotask(()=>showReplyStatus(original));
     toast(draft?"已保存为新草稿":r.warning?"邮件已发出，未能确认“已发送”中的副本。请勿重复发送。":"邮件已发出");
     if (role()===(draft?"drafts":"sent")) {offset=0;load();}
   } catch (e) {
@@ -2822,6 +2915,7 @@ function updatePage(rows,total,stamp=flagClock) {
     if (model) m = Object.assign(model,m);
     if (selected && active) updateActions(m);
     if (b && b.commands===quickCommands() && b.classList.contains("unread")===m.unread &&
+        !!b.querySelector(".answered")===!!m.answered && !!b.querySelector(".forwarded")===!!m.forwarded &&
         !!b.querySelector(".star")===m.starred && !!b.querySelector(".paperclip")===!!m.attachment &&
         b.querySelector("time").textContent===dateOf(m)) return b;
     const next = item(m);

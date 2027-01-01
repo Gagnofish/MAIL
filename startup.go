@@ -34,7 +34,6 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	options := listOptions(true)
 	options.BodyStructure = nil
 	head := m.c.Fetch(sequence(total-count+1, total), options)
-	m.applyFolders, m.foldersDone = m.startDiscovery()
 	if total > count {
 		rest := m.c.Fetch(sequence(total-min(pageSize, total)+1, total-count), listOptions(true))
 		tail := &inboxTail{}
@@ -64,15 +63,18 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	if m.tail == nil {
 		m.cache.keepPage(m.cache.page)
 	}
-	ready := m.startupReady()
-	if ready {
-		m.finishDiscovery()
+	if m.tail != nil && completed(m.tail.task.done) {
+		m.finishTail()
 	}
 	r := m.listResponse(box, total)
 	r.Messages = slices.Clone(m.cache.page.messages)
 	trees := m.activateRows(r.Messages, true, true)
-	m.startStructures(rows, trees)
-	r.Partial = !ready || m.cache.page.partial || len(m.cache.structures) != 0
+	// A serial server must see both ranges and the newest PEEK before
+	// enumerating folders. Do not block the first screen on the LIST write.
+	queued := make(chan struct{})
+	m.applyFolders, m.foldersDone = m.startDiscovery(queued)
+	m.startStructures(rows, trees, queued)
+	r.Partial = true
 	return r, nil
 }
 
@@ -129,10 +131,14 @@ func (m *mailbox) expand(q request) response {
 	if q.Folder != "INBOX" || q.Validity == 0 || q.Validity != m.cache.validity || q.Folder != m.cache.folder || q.Offset != 0 || m.cache.page.offset != 0 {
 		return response{Warning: "refresh"}
 	}
-	if !m.rowsReady() || (q.Background && m.structuresPending()) {
+	if (m.tail != nil && !completed(m.tail.task.done)) || (q.Background && !m.startupReady()) {
 		return response{Warning: "busy"}
 	}
-	m.finishDiscovery()
+	if m.rowsReady() {
+		m.finishDiscovery()
+	} else {
+		m.finishTail()
+	}
 	if r, ok := m.cachedPage(q); ok {
 		return r
 	}
@@ -148,7 +154,7 @@ type structureBatch struct {
 	items []*imapclient.FetchMessageBuffer
 }
 
-func (m *mailbox) startStructures(rows []summary, trees warmTrees) {
+func (m *mailbox) startStructures(rows []summary, trees warmTrees, foldersQueued <-chan struct{}) {
 	var cold, warming imap.UIDSet
 	for _, row := range rows {
 		if row.parts != nil {
@@ -167,6 +173,7 @@ func (m *mailbox) startStructures(rows []summary, trees warmTrees) {
 		}
 		b := &structureBatch{ids: ids}
 		b.task = m.background(func() error {
+			<-foldersQueued
 			if after != nil {
 				<-after.done
 				var missing imap.UIDSet

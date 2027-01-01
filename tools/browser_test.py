@@ -128,6 +128,7 @@ def check(p):
       window.dispatchEvent(new Event("online"));
     }""")
     assert run("reconnect && !retryTimer")
+    assert not p.locator(".message .answered").count()
     p.click("#send")
     wait('document.activeElement.id==="cancelResend"')
     p.keyboard.press("Enter")
@@ -144,7 +145,19 @@ def check(p):
     p.click("#doResend")
     wait('!$("write").open')
     assert run("new Set(calls.filter(x=>x.op==='send').map(x=>x.sendID)).size") == 3
-    print("Sent, Reply-To, Cc/Bcc, duplicate send protection and explicit retry passed")
+    assert run("""calls.filter(c=>c.op==='send').every(c=>
+        c.folder==='INBOX' && c.uid===1 && c.validity===3 && c.change==='answered')""")
+    assert p.locator(".message.active .answered").count()==1
+    p.click("#forward")
+    p.fill("#to","friend@example.org")
+    p.click("#send")
+    wait('!$("write").open')
+    assert run("calls.filter(c=>c.op==='send').at(-1).change==='forwarded'")
+    assert p.locator(".message.active .forwarded").count()==1
+    p.click("#new")
+    assert run("composeSource===null")
+    p.click("#close")
+    print("Sent, Reply-To, Cc/Bcc, status icons, duplicate send protection and explicit retry passed")
 
     run("""() => {
       mock.list=()=>new Promise(resolve=>window.finishList=resolve);

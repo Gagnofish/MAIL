@@ -244,14 +244,23 @@ func (a *app) reserveSend(id string) bool {
 }
 
 func (a *app) submit(ctx context.Context, c credential, q request) response {
+	return a.submitWith(ctx, c, q, deliver)
+}
+
+func (a *app) submitWith(ctx context.Context, c credential, q request, send func(context.Context, credential, letter) string) response {
 	draft := q.Op == "draft"
 	msg, code := makeLetter(c.email, q.Compose, draft)
 	if code != "" {
 		return fail(code)
 	}
 	if !draft {
-		if code := deliver(ctx, c, msg); code != "" {
+		if code := send(ctx, c, msg); code != "" {
 			return fail(code)
+		}
+		// SMTP accepted the message. Only the already selected session
+		// can identify the original before saveCopy switches to Sent.
+		if m, ok := a.box.(*mailbox); ok {
+			m.markOriginal(q)
 		}
 	}
 	// Failure to save a copy must never invite resending an accepted letter.
@@ -269,6 +278,43 @@ func (a *app) submit(ctx context.Context, c credential, q request) response {
 		return fail("draft")
 	}
 	return response{Warning: "copy"}
+}
+
+// Called under the window lock. Never select a folder or retry a send for
+// this best-effort update. Add only the indicated flag, preserving all others.
+func (m *mailbox) markOriginal(q request) {
+	var flag imap.Flag
+	switch q.Change {
+	case "answered":
+		flag = imap.FlagAnswered
+	case "forwarded":
+		flag = imap.FlagForwarded
+	default:
+		return
+	}
+	if q.Op != "send" || q.UID == 0 || !m.selected(q) || m.cache.readOnly {
+		return
+	}
+	m.finish()
+	box := m.c.Mailbox()
+	if box == nil || box.Name != q.Folder || box.ReadOnly {
+		return
+	}
+	flags := box.PermanentFlags
+	if flags == nil {
+		flags = box.Flags
+	}
+	if !slices.ContainsFunc(flags, func(f imap.Flag) bool {
+		// The wildcard permits new keywords, never a system flag.
+		return strings.EqualFold(string(f), string(flag)) || (flag == imap.FlagForwarded && f == imap.FlagWildcard)
+	}) {
+		return
+	}
+	stop := time.AfterFunc(timeout, func() { m.conn.Close() })
+	defer stop.Stop()
+	_ = m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{
+		Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{flag},
+	}, nil).Close()
 }
 
 func (m *mailbox) saveCopy(msg letter, draft bool) bool {

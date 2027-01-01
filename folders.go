@@ -53,24 +53,30 @@ func (m *mailbox) discover() { m.beginDiscovery()() }
 // LIST and SELECT are independent. Put both commands on the wire before
 // waiting for either reply. Drain LIST concurrently for large folder sets.
 func (m *mailbox) beginDiscovery() func() {
-	apply, _ := m.startDiscovery()
+	queued := make(chan struct{})
+	apply, _ := m.startDiscovery(queued)
+	<-queued
 	return apply
 }
-func (m *mailbox) startDiscovery() (func(), <-chan struct{}) {
+func (m *mailbox) startDiscovery(queued chan<- struct{}) (func(), <-chan struct{}) {
 	var options *imap.ListOptions
 	if m.c.Caps().Has(imap.CapSpecialUse) && m.c.Caps().Has(imap.CapListExtended) {
 		options = &imap.ListOptions{ReturnSpecialUse: true}
 	}
-	cmd := m.c.List("", "*", options)
 	var boxes []*imap.ListData
 	var err error
 	done := make(chan struct{})
-	go func() { boxes, err = cmd.Collect(); close(done) }()
-	return func() {
-		<-done
+	go func() {
+		cmd := m.c.List("", "*", options)
+		close(queued)
+		boxes, err = cmd.Collect()
 		if err != nil && options != nil {
 			boxes, err = m.c.List("", "*", nil).Collect()
 		}
+		close(done)
+	}()
+	return func() {
+		<-done
 		if err != nil {
 			return
 		}

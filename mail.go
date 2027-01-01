@@ -335,6 +335,7 @@ func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minima
 			row := page.rows[uint32(item.UID)]
 			row.Unread = !slices.Contains(item.Flags, imap.FlagSeen)
 			row.Starred = slices.Contains(item.Flags, imap.FlagFlagged)
+			row.Answered, row.Forwarded = replyFlags(item.Flags)
 			r.Messages = append(r.Messages, row)
 			continue
 		}
@@ -354,7 +355,9 @@ func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minima
 		if date.IsZero() {
 			date = env.Date
 		}
+		answered, forwarded := replyFlags(item.Flags)
 		r.Messages = append(r.Messages, summary{
+			Answered: answered, Forwarded: forwarded,
 			Attachment: hasAttachment(item.BodyStructure), parts: knownPlan(item.BodyStructure, item.RFC822Size),
 			size: item.RFC822Size, To: to, UID: uint32(item.UID), Name: short(from.Name, 256), From: short(from.Addr(), 320),
 			Subject: short(env.Subject, 800), Date: date.Unix(),

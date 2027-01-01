@@ -25,10 +25,11 @@ const (
 )
 
 type sectionPart struct {
-	path      []int
-	size      int64
-	encoding  string
-	deferFile bool
+	path        []int
+	size        int64
+	encoding    string
+	deferFile   bool
+	alternative int // first leaf number of an enclosing multipart/alternative
 }
 
 func (p sectionPart) describeSize(f *file) {
@@ -78,15 +79,24 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 	var parts []sectionPart
 	var inline, skipped int64
 	var text, unsupported bool
+	var alternative, depth int
 	tree.Walk(func(path []int, bs imap.BodyStructure) bool {
 		if len(path) > 12 || len(parts) >= 48 {
 			unsupported = true
 			return false
 		}
+		if len(path) <= depth {
+			alternative = 0
+		}
 		p, ok := bs.(*imap.BodyStructureSinglePart)
 		if !ok {
 			switch bs.MediaType() {
-			case "multipart/mixed", "multipart/related", "multipart/alternative":
+			case "multipart/alternative":
+				if alternative == 0 {
+					alternative, depth = len(parts)+1, len(path)
+				}
+				return true
+			case "multipart/mixed", "multipart/related":
 				return true
 			}
 			unsupported = true
@@ -112,7 +122,7 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 				text = true
 			}
 		}
-		parts = append(parts, sectionPart{path: slices.Clone(path), size: size, encoding: strings.ToLower(p.Encoding), deferFile: skip})
+		parts = append(parts, sectionPart{path: slices.Clone(path), size: size, encoding: strings.ToLower(p.Encoding), deferFile: skip, alternative: alternative})
 		return true
 	})
 	if unsupported || !text || skipped < 128<<10 || inline > rawLimit-1<<20 {
@@ -217,9 +227,9 @@ func parseSectionHeader(data []byte, limit int) textproto.MIMEHeader {
 	return fields
 }
 
-// Flatten ordinary multipart containers in the same depth-first order as
-// mail.Reader. Reuse the MIME decoder and the single HTML sanitizer for
-// both paths. Omitted attachment payloads retain their real MIME headers.
+// Preserve alternative groups while flattening other containers in the
+// same depth-first order as mail.Reader. Deferred files retain their true
+// leaf numbers and headers without fetching any additional sections.
 func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) []byte {
 	top := parseSectionHeader(item.FindBodySection(section(nil, imap.PartSpecifierHeader, headerLimit)), headerLimit)
 	if top == nil {
@@ -236,7 +246,21 @@ func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) 
 		}
 	}
 	fmt.Fprintf(&buf, "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=%q\r\n\r\n", w.Boundary())
-	for _, p := range parts {
+	writer := w
+	for i, p := range parts {
+		if p.alternative != 0 && writer == w {
+			boundary := "alt-" + w.Boundary()
+			container, err := w.CreatePart(textproto.MIMEHeader{
+				"Content-Type": {`multipart/alternative; boundary="` + boundary + `"`},
+			})
+			if err != nil {
+				return nil
+			}
+			writer = multipart.NewWriter(container)
+			if writer.SetBoundary(boundary) != nil {
+				return nil
+			}
+		}
 		hdr := parseSectionHeader(item.FindBodySection(section(p.path, imap.PartSpecifierMIME, mimeLimit)), mimeLimit)
 		if hdr == nil {
 			return nil
@@ -257,7 +281,7 @@ func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) 
 				fields.Set(key, v)
 			}
 		}
-		dst, err := w.CreatePart(fields)
+		dst, err := writer.CreatePart(fields)
 		if err != nil {
 			return nil
 		}
@@ -269,6 +293,12 @@ func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) 
 			if _, err := dst.Write(data); err != nil {
 				return nil
 			}
+		}
+		if writer != w && (i+1 == len(parts) || parts[i+1].alternative != p.alternative) {
+			if writer.Close() != nil {
+				return nil
+			}
+			writer = w
 		}
 	}
 	if w.Close() != nil || buf.Len() > rawLimit {

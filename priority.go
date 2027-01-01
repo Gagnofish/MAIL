@@ -70,7 +70,7 @@ func (m *mailbox) startClick(uid uint32, size int64, parts []sectionPart) *click
 		job.plan = worker.cache.plans[uid]
 		if err == nil && !job.clipped && len(job.letter.raw) <= maxPrepared {
 			job.letter.ready = &preparedLetter{}
-			job.letter.prepare()
+			job.letter.prime()
 		}
 		return err
 	})
