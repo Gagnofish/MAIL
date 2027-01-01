@@ -115,6 +115,7 @@ let revision = 0, selection = 0, busy = false;
 function clearMail() {
   resetPage();
   resetView();
+  clearLayouts();
   clearSecret();
   revision++;
   selection++;
@@ -452,12 +453,18 @@ function notice(value, action, handler) {
   }
   $("list").replaceChildren(div);
 }
-function dateOf(m, full = false) {
-  const d = new Date(m.date * 1000);
+// Reuse the locale formatters when a whole page arrives or flags change.
+const dates=new Map();
+function dateOf(m,full=false) {
+  const d=new Date(m.date*1000), today=new Date();
   if (isNaN(d) || d.getFullYear()<1900) return "";
-  if (full) return d.toLocaleString("zh-CN",{dateStyle:"medium",timeStyle:"short"});
-  if (d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"});
-  return d.toLocaleDateString("zh-CN",{month:"short",day:"numeric",year:d.getFullYear()!==new Date().getFullYear()?"numeric":undefined});
+  const kind=full?"full":d.toDateString()===today.toDateString()?"time":d.getFullYear()===today.getFullYear()?"day":"year";
+  if (!dates.has(kind)) {
+    const options=full?{dateStyle:"medium",timeStyle:"short"}:kind==="time"?{hour:"2-digit",minute:"2-digit"}:
+      {month:"short",day:"numeric",year:kind==="year"?"numeric":undefined};
+    dates.set(kind,new Intl.DateTimeFormat("zh-CN",options));
+  }
+  return dates.get(kind).format(d);
 }
 let hintTimer, pageTimer, scrollTimer, recheckTimer, expandTimer, aheadTimer;
 let partialPage=false;
@@ -472,7 +479,7 @@ function fillInbox(delay=40,attempt=0) {
     }
     const before=mutation;
     try {
-      const r=await api("expand",{email,folder,validity,offset});
+      const r=await api("expand",{email,folder,validity,offset,background:listRows().length>=Math.min(pageTotal,30)});
       if (version!==revision || !partialPage) return;
       if (r.error==="changed") return start();
       if (r.warning==="busy" && attempt<90) {
@@ -485,13 +492,18 @@ function fillInbox(delay=40,attempt=0) {
         flushRefresh();
         return;
       }
-      partialPage=false;
+      partialPage=!!r.partial;
       if (r.folders?.length) {
         folders=r.folders;
         renderFolders();
       }
       listCommands(r);
       updatePage(r.messages,r.total || 0,0);
+      if (partialPage) {
+        if (attempt<90) fillInbox(attempt<12?100:400,attempt+1);
+        else scheduleRetry();
+        return;
+      }
       planNext();
       visibleHint();
       prepareMore();
@@ -500,9 +512,9 @@ function fillInbox(delay=40,attempt=0) {
     }
   },delay);
 }
-// No background service. Use the live tab's one connection in short,
-// bounded groups and yield whenever a user operation is outstanding.
-function prepareMore(delay=1250,attempt=0) {
+// Only the visible tab prepares more bodies, in bounded groups.
+// Pace later groups using the duration of the previous IMAP transfer.
+function prepareMore(delay=210,attempt=0) {
   clearTimeout(aheadTimer);
   if (partialPage || !validity || filter || search || fields.since || fields.through ||
       !["inbox","sent","archive"].includes(role()) || navigator.connection?.saveData || attempt>=32) return;
@@ -510,19 +522,19 @@ function prepareMore(delay=1250,attempt=0) {
   aheadTimer=setTimeout(async()=>{
     if (version!==revision || document.hidden || !navigator.onLine) return;
     if (!canCheck() || (selectedUID && !active) || selecting) {
-      prepareMore(700,attempt+1);
+      prepareMore(380,attempt+1);
       return;
     }
     try {
-      const r=await api("ahead",{email,folder,validity,offset});
+      const r=await api("ahead",{email,folder,validity,offset,background:true});
       if (version!==revision || r.error) return;
-      if (r.warning==="busy" || r.warning==="more") prepareMore(420,attempt+1);
+      if (r.warning==="busy" || r.warning==="more") prepareMore(r.retryMS || 180,attempt+1);
     } catch {}
   },delay);
 }
-function planNext(delay=850,attempt=0,warm=false) {
+function planNext(delay=650,attempt=0,warm=false) {
   clearTimeout(pageTimer);
-  if (partialPage || filter || search || fields.since || fields.through || !validity || offset+30>=pageTotal) return;
+  if (navigator.connection?.saveData || partialPage || filter || search || fields.since || fields.through || !validity || offset+30>=pageTotal) return;
   const version=revision, stamp=mutation;
   pageTimer=setTimeout(async()=>{
     if (version!==revision || stamp!==mutation || document.hidden) return;
@@ -539,16 +551,28 @@ function planNext(delay=850,attempt=0,warm=false) {
     } catch {}
   },delay);
 }
-function hintRows(rows) {
-  if (!validity || !canCheck() || !rows.length || !["inbox","sent","archive"].includes(role())) return;
+let retryHint, hintCycle=0;
+async function hintRows(rows,attempt=0) {
+  const cycle=++hintCycle;
+  clearTimeout(retryHint);
+  if (!validity || !canCheck() || !rows.length || !navigator.onLine || navigator.connection?.saveData ||
+      selecting || filter || search || fields.since || fields.through || !["inbox","sent","archive"].includes(role())) return;
   const [uid,...uids]=rows.slice(0,5).map(b=>b.mail.uid);
-  api("hint",{email,folder,validity,uid,uids}).catch(()=>{});
+  const version=revision;
+  try {
+    const r=await api("hint",{email,folder,validity,uid,uids,background:true});
+    if (r.warning==="busy" && attempt<4 && version===revision && cycle===hintCycle) {
+      retryHint=setTimeout(()=>{
+        if (version===revision && rows[0].isConnected) hintRows(rows,attempt+1);
+      },Math.min(260,65*(attempt+1)));
+    }
+  } catch {}
 }
 function nearby(button) {
   const rows=listRows(), i=rows.indexOf(button);
   if (i>=0) hintRows([button,rows[i+1],rows[i+2],rows[i-1]].filter(Boolean));
 }
-function visibleHint() {
+function visibleHint(scroll=false) {
   clearTimeout(scrollTimer);
   const version=revision;
   scrollTimer=setTimeout(()=>{
@@ -559,8 +583,8 @@ function visibleHint() {
       const pos=b.getBoundingClientRect();
       return pos.bottom>area.top && pos.top<area.bottom;
     });
-    hintRows(visible.slice(-5));
-  },300);
+    hintRows(scroll?visible.slice(-5):visible.slice(0,5));
+  },scroll?95:45);
 }
 $("list").addEventListener("scroll",visibleHint,{passive:true});
 $("next").onpointerenter=()=>{if (!$("next").disabled) planNext(80);};
@@ -572,7 +596,7 @@ function hintMessage(m,button) {
   hintTimer = setTimeout(() => {
     if (page !== revision || document.hidden || !button.isConnected || button.classList.contains("active")) return;
     if (!selecting) nearby(button);
-  },85);
+  },28);
 }
 function item(m) {
   const button = element("div", "", m.unread ? "message unread" : "message");
@@ -630,6 +654,7 @@ function cancelRetry(resetDelay=true) {
 function resetPage(retry=false) {
   partialPage=false;
   clearTimeout(expandTimer);
+  clearTimeout(retryHint);
   clearTimeout(aheadTimer);
   clearTimeout(pageTimer);
   clearTimeout(scrollTimer);
@@ -676,6 +701,7 @@ async function load(retry=false,page=false,quick=false) {
   const previous=validity;
   resetPage(retry);
   resetView();
+  if (!page) clearLayouts();
   const version = ++revision;
   selection++;
   active = null;
@@ -688,7 +714,7 @@ async function load(retry=false,page=false,quick=false) {
   $("refreshBtn").disabled = $("prev").disabled = $("next").disabled = true;
   if (!retry) notice("正在收取邮件…");
   try {
-    const r = await api("list", {email,folder,filter,search,...fields,offset,page,quick,validity:page?previous:0});
+    const r = await api("list", {email,folder,filter,search,...fields,offset,page,quick,reset:true,validity:page?previous:0});
     if (version !== revision) return;
     if (r.error === "changed") return start();
     if (r.error === "auth") {
@@ -713,7 +739,7 @@ async function load(retry=false,page=false,quick=false) {
     $("list").scrollTop = 0;
     partialPage=!!r.partial;
     pageCounts(total,rows.length);
-    if (partialPage) fillInbox();
+    if (partialPage) { fillInbox(); visibleHint(); }
     else {
       planNext();
       visibleHint();
@@ -830,6 +856,39 @@ $("back").onclick = () => $("inbox").classList.remove("reading");
 // The only HTML sink is a scriptless frame. Its document has a separate CSP,
 // and sees neither the login form nor the application's styles.
 let currentView;
+// A layout contains only display properties generated from the allowlist
+// below. Never cache the reading DOM, message text, links, or image bindings.
+const layouts = new Map(), layoutLimit = 3*1024*1024;
+let layoutBytes=0, layoutTimer, layoutEpoch=0;
+function clearLayouts() {
+  clearTimeout(layoutTimer);
+  layouts.clear();
+  layoutBytes=0;
+  layoutEpoch++;
+}
+function pruneLayouts() {
+  clearTimeout(layoutTimer);
+  const now=Date.now();
+  for (const [key,entry] of layouts) {
+    if (entry.until>now && layouts.size<=5 && layoutBytes<=layoutLimit) break;
+    layouts.delete(key);
+    layoutBytes-=entry.bytes;
+  }
+  if (layouts.size) layoutTimer=setTimeout(pruneLayouts,Math.max(1,layouts.values().next().value.until-now));
+}
+async function layoutID(v,html,width) {
+  const {email,folder,uid,validity}=v.key;
+  if (!email || !folder || !uid || !validity || !width || !crypto.subtle ||
+      html.length>1024*1024 || !/^[0-9a-f]{32}$/.test(v.ticket)) return;
+  // Opaque picture tickets are fresh on every open. Compare the original
+  // document including each resource slot, never the translator's output.
+  const source=html.split("mailasset-"+v.ticket+"-");
+  const spec=[email,folder,uid,validity,width,devicePixelRatio,
+    matchMedia("(prefers-color-scheme: dark)").matches,matchMedia("(forced-colors: active)").matches,source];
+  const bytes=new TextEncoder().encode(JSON.stringify(spec));
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  return Array.from(new Uint8Array(hash)).join(".");
+}
 function resetView() {
   const v = currentView;
   currentView = null;
@@ -838,6 +897,7 @@ function resetView() {
     // Native messaging doesn't propagate AbortSignal to the host.
     if (extension && v.busy) api("cancelPictures",{...v.key,ticket:v.ticket}).catch(()=>{});
     v.observer.disconnect();
+    v.sourceWatch?.disconnect();
     cancelAnimationFrame(v.animation);
     for (const url of v.blobs.values()) URL.revokeObjectURL(url);
   }
@@ -847,39 +907,55 @@ function resetView() {
   $("body").hidden = false;
 }
 function fitLetter(v) {
-  cancelAnimationFrame(v.animation);
-  v.animation = requestAnimationFrame(() => {
-    if (v !== currentView || $("richArea").hidden) return;
-    const f = v.frame, doc = f.contentDocument;
-    if (!doc?.body || !f.clientWidth) return;
-    if (v.surface) {
-      const resized=v.layoutWidth!==f.clientWidth;
-      v.layoutWidth=f.clientWidth;
-      try { v.syncStyles(!resized); }
-      catch {
-        v.surface.remove();
-        v.surface=null;
-        v.frame.classList.remove("letterSource");
-        v.frame.removeAttribute("aria-hidden");
-        v.frame.inert=false;
-        fitLetter(v);
-        return;
-      }
-      v.surface.style.zoom="1";
-      const natural=v.surface.scrollWidth;
-      if (natural>f.clientWidth+1) v.surface.style.zoom=String(Math.max(.4,f.clientWidth/natural));
+  if (v!==currentView || v.animation) return;
+  v.animation=requestAnimationFrame(()=>{
+    v.animation=0;
+    fitNow(v);
+  });
+}
+function fitNow(v) {
+  if (v.animation) {cancelAnimationFrame(v.animation);v.animation=0;}
+  if (v !== currentView || $("richArea").hidden) return;
+  const f = v.frame, doc = f.contentDocument;
+  // Inline pictures may still be decoding after the body is interactive.
+  // Fit that body without waiting for load, never the initial about:blank.
+  // The load listener handles slower frames and updates final dimensions.
+  if (!doc?.body || doc.URL==="about:blank" || doc.readyState==="loading") {
+    if (++v.probes<8) fitLetter(v);
+    return;
+  }
+  if (!f.clientWidth) return;
+  v.width=f.clientWidth;
+  if (v.surface) {
+    const resized=v.layoutWidth!==f.clientWidth;
+    v.layoutWidth=f.clientWidth;
+    try {
+      if (resized || v.artDirty) v.syncStyles(!resized);
+      v.artDirty=false;
+    } catch {
+      v.surface.remove();
+      v.surface=null;
+      v.frame.classList.remove("letterSource");
+      v.frame.removeAttribute("aria-hidden");
+      v.frame.inert=false;
+      fitLetter(v);
       return;
     }
-    const root = doc.documentElement;
-    root.style.setProperty("zoom","1","important");
-    f.style.height = "1px";
-    const natural = root.scrollWidth;
-    if (natural > f.clientWidth + 1) {
-      // Fixed-width newsletters are common. Keep their column layout intact.
-      root.style.setProperty("zoom",String(Math.max(.4,f.clientWidth/natural)),"important");
-    }
-    f.style.height = Math.min(100000,Math.max(32,root.scrollHeight + 2)) + "px";
-  });
+    v.surface.style.zoom="1";
+    const natural=v.surface.scrollWidth;
+    if (natural>f.clientWidth+1) v.surface.style.zoom=String(Math.max(.4,f.clientWidth/natural));
+    return;
+  }
+  const root = doc.documentElement;
+  root.style.setProperty("zoom","1","important");
+  f.style.height = "1px";
+  const natural = root.scrollWidth;
+  if (natural > f.clientWidth + 1) {
+    // Fixed-width newsletters are common. Keep their column layout intact.
+    root.style.setProperty("zoom",String(Math.max(.4,f.clientWidth/natural)),"important");
+  }
+  f.style.height = Math.min(100000,Math.max(32,root.scrollHeight + 2)) + "px";
+  f.style.visibility="";
 }
 // Keep the body in the same frame when images arrive. A one-pixel opaque
 // fallback with a percentage width can otherwise expand to a huge square.
@@ -933,6 +1009,7 @@ function bindPictures(v) {
 function updatePictures(v) {
   if (v !== currentView) return;
   for (const apply of v.bindings) apply();
+  v.artDirty=true;
   fitLetter(v);
 }
 // Keep all message HTML, CSS rules and media queries inside the scriptless
@@ -991,9 +1068,10 @@ function setArtwork(v,src,dst,style) {
     dst.style.display=dst.alt && v.failed.has(key) ? "inline-block":"none";
   }
 }
-function copyAppearance(v,src,dst,imagesOnly=false) {
+function copyAppearance(v,src,dst,imagesOnly=false,saved,record) {
   const css = src.ownerDocument.defaultView.getComputedStyle(src);
-  if (!imagesOnly) {
+  if (saved) dst.style.cssText=saved;
+  else if (!imagesOnly) {
     // Typed OM retains auto and percentage widths instead of freezing the
     // original line breaks. Translated paragraphs can wrap and grow.
     const map = src.computedStyleMap();
@@ -1008,9 +1086,6 @@ function copyAppearance(v,src,dst,imagesOnly=false) {
     }
     if (css.fontWeight==="500" && parseFloat(css.fontSize)>=20) style.fontWeight="600";
     if (css.overflowX==="hidden" && css.overflowY==="hidden") style.overflow="hidden";
-    if (src.localName==="body" && src.ownerDocument.documentElement.lang) {
-      dst.lang=src.lang || src.ownerDocument.documentElement.lang;
-    }
     if (v.simple) {
       const color=css.color;
       if (src.closest("a[href]")) style.color="var(--accent)";
@@ -1019,13 +1094,33 @@ function copyAppearance(v,src,dst,imagesOnly=false) {
       if (css.lineHeight==="normal") style.lineHeight="1.55";
       if (src.localName==="body") style.fontSize="16px";
     }
+    // The destination is still detached. Only serialize the declaration
+    // created above, before any artwork or third-party edits are applied.
+    if (record) record(style.cssText);
   }
   if (src.localName==="img" || css.backgroundImage!=="none" || dst.style.backgroundImage) {
     setArtwork(v,src,dst,css);
   }
 }
-function buildReader(v,doc) {
-  if (!webReader || !doc.body.computedStyleMap || doc.body.getElementsByTagName("*").length>2000) return;
+async function buildReader(v,doc,html) {
+  if (!webReader || !doc.body.computedStyleMap) return;
+  const count=doc.body.getElementsByTagName("*").length;
+  if (count>2000) return;
+  const width=v.frame.clientWidth, epoch=layoutEpoch;
+  // Short messages need no second paint. For longer ones, let Chromium
+  // paint the fitted original frame before walking the computed styles.
+  if (count>40) {
+    // A content script can also edit the source frame during a yield.
+    // If it changes (even for a picture update), don't save that pass.
+    v.sourceWatch=new MutationObserver(()=>{v.sourceChanged=true;});
+    for (const root of [doc.head,doc.body]) {
+      if (root) v.sourceWatch.observe(root,{attributes:true,childList:true,characterData:true,subtree:true});
+    }
+    await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
+    if (v!==currentView) return;
+  }
+  const id=count>40 && !v.sourceChanged ? await layoutID(v,html,width).catch(()=>null) : null;
+  if (v!==currentView) return;
   const pairs = [], art = [];
   const surface = document.createElement("div");
   surface.className="letterPage";
@@ -1040,8 +1135,11 @@ function buildReader(v,doc) {
         ["style","source","link","script","template","meta"].includes(src.localName)) return null;
     const kind = src.localName;
     const dst = document.createElement(readingTags.has(kind) ? kind : "div");
-    dst.style.all="revert";
+    // Keep the reset in a trusted rule. Serializing inline "all" expands
+    // hundreds of unused properties for every element in Chromium.
+    dst.className="letterNode";
     if (src.lang) dst.lang=src.lang;
+    else if (kind==="body" && doc.documentElement.lang) dst.lang=doc.documentElement.lang;
     if (kind==="td" || kind==="th") {
       dst.rowSpan=src.rowSpan;
       dst.colSpan=src.colSpan;
@@ -1059,9 +1157,7 @@ function buildReader(v,doc) {
       dst.alt=src.alt;
       dst.referrerPolicy="no-referrer";
     }
-    copyAppearance(v,src,dst);
     pairs.push([src,dst]);
-    if (kind==="img" || dst.style.backgroundImage || src.hasAttribute("background")) art.push([src,dst]);
     for (const child of src.childNodes) {
       const next = copy(child,depth+1);
       if (next) dst.append(next);
@@ -1070,7 +1166,49 @@ function buildReader(v,doc) {
   }
   surface.classList.toggle("simple",v.simple);
   surface.append(copy(doc.body,0));
+  const entry=id && layouts.get(id);
+  const shape=id && pairs.map(([src])=>src.localName).join(" ");
+  const cached=entry && entry.until>Date.now() && entry.shape===shape ? entry.styles : null;
+  const styles=[], unique=new Map();
+  let bytes=pairs.length*32, start=performance.now();
+  const record=text=>{
+    if (text.length>8192 || /url\(|https?:|blob:|data:|mailasset-/i.test(text)) {
+      styles.push(null);
+      return;
+    }
+    if (!unique.has(text)) {
+      bytes+=text.length*2+64;
+      unique.set(text,text);
+    }
+    styles.push(unique.get(text));
+  };
+  v.artDirty=false;
+  for (let i=0;i<pairs.length;i++) {
+    const [src,dst]=pairs[i];
+    // Image presentation can depend on a newly-resolved source or srcset.
+    const image=src.localName==="img";
+    const save=id && !cached && bytes<=layoutLimit;
+    if (image && save) styles.push(null);
+    copyAppearance(v,src,dst,false,cached?.[i],!image && save ? record : null);
+    if (image || dst.style.backgroundImage || src.hasAttribute("background")) art.push(pairs[i]);
+    if (count>40 && i%16===15 && performance.now()-start>8) {
+      if (globalThis.scheduler?.yield) await scheduler.yield();
+      else await new Promise(resolve=>setTimeout(resolve,0));
+      if (v!==currentView) return;
+      start=performance.now();
+    }
+  }
+  if (id && !cached && !v.sourceChanged && bytes<=layoutLimit && epoch===layoutEpoch && v.frame.clientWidth===width) {
+    if (entry) {
+      layoutBytes-=entry.bytes;
+      layouts.delete(id);
+    }
+    layouts.set(id,{styles,shape,bytes,until:Date.now()+120000});
+    layoutBytes+=bytes;
+    pruneLayouts();
+  }
   v.surface=surface;
+  v.layoutWidth=width;
   v.syncStyles = imagesOnly=>{
     v.localURLs=new Set(v.blobs.values());
     for (const [src,dst] of imagesOnly ? art : pairs) copyAppearance(v,src,dst,imagesOnly);
@@ -1079,12 +1217,16 @@ function buildReader(v,doc) {
   v.frame.tabIndex=-1;
   v.frame.setAttribute("aria-hidden","true");
   v.frame.classList.add("letterSource");
+  v.frame.style.height="";
   v.frame.parentNode.append(surface);
+  fitNow(v);
 }
 
 // Only the native renderer can nominate a public static asset. No arbitrary
 // mail URL, private address, proxy exception or credential is passed through.
 async function browserArtwork(v,id,problem) {
+  if (!v.surface && problem?.public) await v.readerReady;
+  if (v!==currentView) return false;
   if (!v.surface || !problem?.public || !window.crossOriginIsolated ||
       !("credentialless" in HTMLIFrameElement.prototype) || !["dns","tunnel","timeout","network"].includes(problem.reason)) return false;
   const sources=[...(v.nodes.get(id)||[])].filter(n=>n.localName==="img" && !v.browserImages.has(n) &&
@@ -1141,20 +1283,24 @@ function showRich(view,key) {
   const frame = document.createElement("iframe");
   frame.title = "图文邮件正文";
   frame.referrerPolicy = "no-referrer";
+  frame.style.height="1px";
+  frame.style.visibility="hidden";
   // allow-same-origin lets the parent measure height. Scripts, form submission,
   // top navigation, frames and automatic downloads remain disabled.
   frame.setAttribute("sandbox","allow-same-origin allow-popups allow-popups-to-escape-sandbox");
-  const v = {frame,blobs:new Map(),bytes:0,abort:new AbortController(),width:0,
+  const v = {frame,blobs:new Map(),bytes:0,abort:new AbortController(),width:0,probes:0,
              bindings:[],key,ticket:view.ticket,failed:new Map(),browserImages:new Map(),busy:false};
   currentView = v;
   frame.onload = () => {
     if (v !== currentView || !frame.contentDocument?.body) return;
     frame.contentDocument.addEventListener("load",() => {
-      if (v === currentView) fitLetter(v);
+      if (v === currentView) {v.artDirty=true;fitLetter(v);}
     },true);
     bindPictures(v);
-    try { buildReader(v,frame.contentDocument); }
-    catch { /* Unusual/oversized layouts keep the original isolated reader. */ }
+    fitNow(v);
+    v.readerReady=buildReader(v,frame.contentDocument,view.html).catch(()=>{
+      // Unusual/oversized layouts keep the original isolated reader.
+    }).finally(()=>v.sourceWatch?.disconnect());
     if (!v.started && view.remote?.length) {
       v.started=true;
       requestAnimationFrame(()=>loadPictures(v,view.remote));
@@ -1171,6 +1317,7 @@ function showRich(view,key) {
   frame.srcdoc = resolvePictures(v,view.html);
   $("richArea").replaceChildren(frame);
   v.observer.observe($("richArea"));
+  fitLetter(v);
 }
 const canRetryImage = reason => ["network","timeout","http","format","dns","tunnel","redirect","proxy"].includes(reason);
 const imageReasons = {
@@ -1321,22 +1468,29 @@ async function confirmSeen(m,receipt,edit) {
   if (!ok && selectedUID===m.uid) toast(messages.unseen);
 }
 
-// The host processes mailbox operations in order. Keep at most one open
-// on the wire. Discard superseded clicks before they enter the native pipe.
-let readQueue = Promise.resolve();
-function readSelected(key,pick) {
-  const result = readQueue.then(()=> pick===selection ? api("read",key) : null);
-  readQueue = result.then(()=>{},()=>{});
-  return result;
+// The previous request may already have committed a Seen receipt. Let it
+// finish independently. The host also rejects out-of-order selections.
+let lastPick=0;
+async function readSelected(key,pick) {
+  await Promise.resolve();
+  if (pick!==selection) return null;
+  lastPick=Math.max(lastPick+1,Math.floor((performance.timeOrigin+performance.now())*1000));
+  return api("read",{...key,pick:lastPick});
 }
 function updateActions(m) {
   $("flag").querySelector("span").textContent = m.starred ? "取消旗标" : "旗标";
   $("seen").querySelector("span").textContent = m.unread ? "将邮件标记为已读" : "将邮件标记为未读";
 }
 async function read(m, button) {
+  if (active?.m.uid===m.uid && active.key.folder===folder && active.key.validity===validity &&
+      !m.unread && !reconnect && !failedRead && !active.clipped) {
+    $("inbox").classList.add("reading");
+    $("reader").scrollTop=0;
+    return;
+  }
   resetHeaders();
   resetView();
-  const pick = ++selection, listRevision = revision;
+  const pick = ++selection, listRevision = revision, stamp = flagClock;
   selectedUID = m.uid;
   failedRead = null;
   active = null;
@@ -1363,7 +1517,7 @@ async function read(m, button) {
     const r = await readSelected(key,pick);
     clearTimeout(loading);
     if (!r || revision !== listRevision) return;
-    if (r.seen || r.receipt) {
+    if ((r.seen || r.receipt) && (seenEdits.get(m.uid)?.stamp || 0)<=stamp) {
       const edit = markRow(m,false,!!r.receipt);
       if (r.receipt) confirmSeen(m,r.receipt,edit);
     }
@@ -1427,7 +1581,7 @@ async function read(m, button) {
     clearTimeout(hintTimer);
     hintTimer=setTimeout(()=>{
       if (pick===selection && button.isConnected) nearby(button);
-    },260);
+    },85);
   } catch {
     clearTimeout(loading);
     if (pick===selection) retryRead(pick,m,button);

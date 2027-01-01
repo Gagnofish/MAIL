@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"net"
+	"runtime"
 	"slices"
 	"time"
 
@@ -50,6 +52,7 @@ type readingCache struct {
 	entries     []cachedLetter
 	sizes       map[uint32]int64
 	plans       map[uint32][]sectionPart
+	structures  []*structureBatch
 }
 
 func (c *readingCache) remember(b cachedLetter) {
@@ -85,6 +88,22 @@ func (c *readingCache) find(uid uint32) *cachedLetter {
 	return nil
 }
 
+// go-imap v2 beta10 publishes SELECT's tagged completion just before
+// publishing Client.Mailbox. Yield only in that small interval. A closed
+// socket or stale selection must never be mistaken for a usable mailbox.
+func (m *mailbox) selectedName(name string) bool {
+	deadline := time.Now().Add(50 * time.Millisecond)
+	for {
+		if box := m.c.Mailbox(); box != nil && box.Name == name {
+			return true
+		}
+		if completed(m.c.Closed()) || time.Now().After(deadline) {
+			return false
+		}
+		runtime.Gosched()
+	}
+}
+
 func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, error) {
 	if !refresh && m.cache.folder == name && m.cache.validity != 0 {
 		if cur := m.c.Mailbox(); cur != nil && cur.Name == name {
@@ -93,7 +112,19 @@ func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, err
 	}
 	// SELECT itself does not change any message flags. Use PEEK for both
 	// prefetches and downloads, and STORE only after a successful open.
-	box, err := m.c.Select(name, nil).Wait()
+	open := m.opening
+	m.opening = nil
+	if open != nil && (name != "INBOX" || time.Since(m.openingAt) > 3*time.Second) {
+		_, _ = open.Wait()
+		open = nil
+	}
+	if open == nil {
+		open = m.c.Select(name, nil)
+	}
+	box, err := open.Wait()
+	if err == nil && !m.selectedName(name) {
+		err = net.ErrClosed
+	}
 	if err != nil {
 		m.cache = readingCache{}
 		return nil, err
@@ -109,8 +140,9 @@ func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, err
 // in the background. Later IMAP commands wait for the previous response
 // to avoid overlapping FETCH sets, but the UI and image requests needn't.
 type imapTask struct {
-	done chan struct{}
-	err  error
+	elapsed time.Duration
+	done    chan struct{}
+	err     error
 }
 
 func (m *mailbox) background(fn func() error) *imapTask {
@@ -119,7 +151,9 @@ func (m *mailbox) background(fn func() error) *imapTask {
 	go func() {
 		stop := time.AfterFunc(timeout, func() { m.conn.Close() })
 		defer stop.Stop()
+		start := time.Now()
 		task.err = fn()
+		task.elapsed = time.Since(start)
 		close(task.done)
 	}()
 	return task
@@ -151,7 +185,9 @@ func (m *mailbox) finishDiscovery() {
 	}
 }
 func (m *mailbox) finish() {
+	m.finishClick()
 	m.finishDiscovery()
+	m.finishStructures()
 	if m.pending != nil {
 		<-m.pending.done
 		if m.warmed != nil {
@@ -160,6 +196,12 @@ func (m *mailbox) finish() {
 			}
 			m.warmed = nil
 			m.warming = nil
+			m.warmSignals = nil
+			m.warmDelay = m.pending.elapsed
+			if m.warmSource != nil && m.warmSource != m && m.pending.err != nil {
+				m.warmSource.conn.Close()
+			}
+			m.warmSource = nil
 		}
 		m.pending = nil
 		if m.afterTask != nil {
@@ -197,12 +239,17 @@ func (m *mailbox) cacheableFolder(name string) bool {
 
 // A deliberate hover or keyboard focus can bring nearby small bodies
 // into the same short-lived cache. Ignore hints while IMAP is busy.
-func (m *mailbox) hint(q request) {
+func (m *mailbox) hint(q request) { m.hintFrom(q, m) }
+
+func (m *mailbox) hintFrom(q request, source *mailbox) response {
 	if m.cache.folder != q.Folder || m.cache.validity != q.Validity || !m.cacheableFolder(q.Folder) {
-		return
+		return response{}
 	}
-	if len(q.UIDs) > 5 || !m.idle() {
-		return
+	if len(q.UIDs) > 5 {
+		return response{}
+	}
+	if !m.idle() {
+		return response{Warning: "busy"}
 	}
 	rows := []summary{{UID: q.UID, size: m.cache.sizes[q.UID]}}
 	for _, uid := range q.UIDs {
@@ -210,10 +257,14 @@ func (m *mailbox) hint(q request) {
 			rows = append(rows, summary{UID: uid, size: m.cache.sizes[uid]})
 		}
 	}
-	m.warmBodies(rows, 256<<10)
+	m.warmFrom(source, rows, 256<<10)
+	return response{}
 }
 
 func (m *mailbox) idle() bool {
+	if m.direct != nil && !completed(m.direct.task.done) {
+		return false
+	}
 	if !m.startupReady() {
 		return false
 	}
@@ -240,13 +291,21 @@ func (m *mailbox) warm(rows []summary) {
 }
 
 func (m *mailbox) warmBodies(rows []summary, limit int64) {
+	m.warmFrom(m, rows, limit)
+}
+
+func (m *mailbox) warmFrom(source *mailbox, rows []summary, limit int64) {
+	m.warmBatch(source, rows, limit, false)
+}
+
+func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool) {
 	var ids []imap.UID
 	var total int64
 	for _, row := range rows {
 		if len(ids) >= warmCount {
 			break
 		}
-		if row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil {
+		if row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
 			continue
 		}
 		ids = append(ids, imap.UID(row.UID))
@@ -255,42 +314,73 @@ func (m *mailbox) warmBodies(rows []summary, limit int64) {
 	if len(ids) == 0 {
 		return
 	}
-	cmd := m.fetchBodies(imap.UIDSetNum(ids...), limit)
+	m.warmSource = source
+	signals := make(map[uint32]chan struct{}, len(ids))
+	for _, id := range ids {
+		signals[uint32(id)] = make(chan struct{})
+	}
+	m.warmSignals = signals
 	// One slot per requested UID. The collector must always be able to
 	// drain the socket, even when the user closes or changes folders.
 	results := make(chan cachedLetter, len(ids))
 	m.warming = ids
 	m.warmed = results
-	m.pending = m.background(func() error {
+	// An ascending UID set would put the newest message last. Send its
+	// own request first. Each command gets a collector immediately, so
+	// neither a large first literal nor an out-of-order reply can block
+	// the other. Their UID sets and signal channels are disjoint.
+	var first *imapTask
+	if prioritize && len(ids) > 1 {
+		cmd := source.fetchBodies(imap.UIDSetNum(ids[0]), limit)
+		first = source.background(func() error { return collectWarm(cmd, ids[:1], limit, results, signals) })
+	}
+	rest := ids
+	if first != nil {
+		rest = ids[1:]
+	}
+	cmd := source.fetchBodies(imap.UIDSetNum(rest...), limit)
+	m.pending = source.background(func() error {
 		defer close(results)
-		defer cmd.Close()
-		seen := make(map[imap.UID]bool)
-		var recent []cachedLetter
-		for message := cmd.Next(); message != nil; message = cmd.Next() {
-			item, err := message.Collect()
-			if err != nil {
-				return err
+		err := collectWarm(cmd, rest, limit, results, signals)
+		if first != nil {
+			<-first.done
+			if err == nil {
+				err = first.err
 			}
-			if seen[item.UID] || !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
-				continue
-			}
-			data := item.BodySection[0].Bytes
-			if len(data) == 0 || item.RFC822Size != int64(len(data)) || int64(len(data)) > limit {
-				continue
-			}
-			seen[item.UID] = true
-			b := cachedLetter{uid: uint32(item.UID), raw: data, seen: slices.Contains(item.Flags, imap.FlagSeen),
-				ready: &preparedLetter{}, until: time.Now().Add(keepFor)}
-			results <- b
-			recent = append(recent, b)
 		}
-		// Servers commonly deliver ascending UIDs. Decode in list order.
-		slices.SortFunc(recent, func(a, b cachedLetter) int {
-			return slices.Index(ids, imap.UID(a.uid)) - slices.Index(ids, imap.UID(b.uid))
-		})
-		prepareRecent(recent)
-		return cmd.Close()
+		return err
 	})
+}
+
+func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, results chan<- cachedLetter, signals map[uint32]chan struct{}) error {
+	defer cmd.Close()
+	seen := make(map[imap.UID]bool)
+	var recent []cachedLetter
+	for message := cmd.Next(); message != nil; message = cmd.Next() {
+		item, err := message.Collect()
+		if err != nil {
+			return err
+		}
+		if seen[item.UID] || !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
+			continue
+		}
+		data := item.BodySection[0].Bytes
+		if len(data) == 0 || item.RFC822Size != int64(len(data)) || int64(len(data)) > limit {
+			continue
+		}
+		seen[item.UID] = true
+		b := cachedLetter{uid: uint32(item.UID), raw: data, seen: slices.Contains(item.Flags, imap.FlagSeen),
+			ready: &preparedLetter{}, until: time.Now().Add(keepFor)}
+		results <- b
+		close(signals[b.uid])
+		recent = append(recent, b)
+	}
+	// Servers commonly deliver ascending UIDs. Decode in list order.
+	slices.SortFunc(recent, func(a, b cachedLetter) int {
+		return slices.Index(ids, imap.UID(a.uid)) - slices.Index(ids, imap.UID(b.uid))
+	})
+	prepareRecent(recent)
+	return cmd.Close()
 }
 
 func (m *mailbox) fetchBodies(ids imap.UIDSet, limit int64) *imapclient.FetchCommand {
@@ -319,33 +409,12 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	}
 	clipped := false
 	if b == nil {
-		uid := imap.UID(q.UID)
-		if q.Op == "read" && m.cache.sizes[q.UID] >= splitThreshold {
-			b = m.readSections(uid)
+		var err error
+		b, clipped, err = m.fetchLetter(q.UID, q.Op == "read" && m.cache.sizes[q.UID] >= splitThreshold)
+		if err != nil {
+			return response{}, err
 		}
-		if b == nil {
-			items, err := m.fetchBodies(imap.UIDSetNum(uid), rawLimit).Collect()
-			if err != nil {
-				return response{}, err
-			}
-			for _, item := range items {
-				if item.UID != uid || len(item.BodySection) == 0 {
-					continue
-				}
-				raw := item.BodySection[0].Bytes
-				clipped = len(raw) == 0 || (item.RFC822Size > 0 && item.RFC822Size != int64(len(raw))) ||
-					(item.RFC822Size <= 0 && len(raw) >= rawLimit)
-				b = &cachedLetter{uid: q.UID, raw: raw, seen: slices.Contains(item.Flags, imap.FlagSeen)}
-				break
-			}
-		}
-		if b == nil {
-			return response{}, errMissing
-		}
-		if !clipped && len(b.raw) <= maxBody && len(b.raw) > 0 {
-			m.cache.remember(*b)
-			b = &m.cache.entries[0]
-		}
+		b = m.retain(b, clipped)
 	}
 	if q.Op == "download" {
 		if clipped {
@@ -356,6 +425,42 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 			return int((raw.Size() - int64(raw.Len())) * 100 / max(1, raw.Size()))
 		})
 	}
+	return m.present(b, q, clipped, readOnly), nil
+}
+
+// A foreground fetch only uses PEEK. Commit Seen separately, when the
+// selected message is actually returned to its authenticated reader.
+func (m *mailbox) fetchLetter(id uint32, split bool) (*cachedLetter, bool, error) {
+	uid := imap.UID(id)
+	if split {
+		if b := m.readSections(uid); b != nil {
+			return b, false, nil
+		}
+	}
+	items, err := m.fetchBodies(imap.UIDSetNum(uid), rawLimit).Collect()
+	if err != nil {
+		return nil, false, err
+	}
+	for _, item := range items {
+		if item.UID != uid || len(item.BodySection) == 0 {
+			continue
+		}
+		raw := item.BodySection[0].Bytes
+		clipped := len(raw) == 0 || (item.RFC822Size > 0 && item.RFC822Size != int64(len(raw))) || (item.RFC822Size <= 0 && len(raw) >= rawLimit)
+		return &cachedLetter{uid: id, raw: raw, seen: slices.Contains(item.Flags, imap.FlagSeen)}, clipped, nil
+	}
+	return nil, false, errMissing
+}
+
+func (m *mailbox) retain(b *cachedLetter, clipped bool) *cachedLetter {
+	if !clipped && b != nil && len(b.raw) > 0 && len(b.raw) <= maxBody {
+		m.cache.remember(*b)
+		return &m.cache.entries[0]
+	}
+	return b
+}
+
+func (m *mailbox) present(b *cachedLetter, q request, clipped, readOnly bool) response {
 	var r response
 	if q.Op == "read" && !clipped {
 		r = b.prepare()
@@ -375,7 +480,7 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 		r = parseMail(b.raw, clipped, q)
 	}
 	if q.Op != "read" || r.Error != "" {
-		return r, nil
+		return r
 	}
 	if b.claim != nil {
 		b.reconcile()
@@ -385,19 +490,25 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	}
 	if b.claim != nil {
 		r.syncSeen = b.claim
-		return r, nil
+		return r
 	}
 	if b.seen {
 		r.Seen = true
-		return r, nil
+		return r
 	}
 	if readOnly {
 		r.Warning = "unseen"
-		return r, nil
+		return r
 	}
 	// A cached body can be displayed before the outstanding FETCH ends.
 	// Serialize the flag write after that reply, without blocking the UI.
 	pending := m.pending
+	if m.warmSource != nil && m.warmSource != m {
+		pending = nil
+	}
+	if m.direct != nil {
+		pending = m.direct.task
+	}
 	setSeen := func() *imapclient.FetchCommand {
 		return m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil)
 	}
@@ -412,5 +523,5 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	m.cache.updateFlag(b.uid, "read", true)
 	b.claim = r.syncSeen
 	m.acknowledgements = append(m.acknowledgements, r.syncSeen)
-	return r, nil
+	return r
 }

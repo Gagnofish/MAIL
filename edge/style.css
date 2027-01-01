@@ -262,4 +262,5 @@ body:has(#auth[open]) .panel{visibility:hidden}
 #richArea{position:relative}
 #richArea .letterSource{position:absolute;top:19px;left:0;height:1px;opacity:0;pointer-events:none}
 .letterPage{display:flow-root;contain:layout paint style;isolation:isolate;overflow:auto;color-scheme:light;background:#fff;color:#191919}
+.letterPage .letterNode{all:revert}
 .letterPage.simple{color-scheme:light dark;background:transparent;color:var(--text)}

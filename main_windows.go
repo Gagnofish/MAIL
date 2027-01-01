@@ -168,6 +168,14 @@ func setupFavorite() error {
 	return nil
 }
 
+func windowsApp(u *updater) *app {
+	p := &imapProfile{vault: windowsVault{}}
+	if u != nil {
+		p.dir = u.dir
+	}
+	return &app{vault: p, connect: p.connect, updates: u}
+}
+
 func main() {
 	arg := ""
 	if len(os.Args) > 1 {
@@ -191,10 +199,10 @@ func main() {
 			alert("已注册当前用户的本机消息入口。请在 Edge 打开 edge://extensions，启用开发人员模式，点“加载解压缩的扩展”，选中 Edge-AddOn 下的 edge 文件夹。")
 		}
 	case extensionOrigin:
-		a := &app{vault: windowsVault{}, connect: connect, updates: favoriteUpdater()}
+		a := windowsApp(favoriteUpdater())
 		native(a, os.Stdin, os.Stdout)
 	case "--portable":
-		a := &app{vault: windowsVault{}, connect: connect}
+		a := windowsApp(nil)
 		if err := portable(a, openEdge); err != nil {
 			alert("无法打开本机邮箱。请确认已安装 Microsoft Edge，并允许本机回环连接。")
 		}

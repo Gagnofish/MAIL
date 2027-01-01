@@ -163,6 +163,15 @@ func earlyDial(c credential, connectFn func(context.Context, credential) (inbox,
 	email, version := c.email, c.version
 	go func(c credential) {
 		box, err := connectFn(ctx, c)
+		// A bookmark always opens INBOX. Send SELECT as soon as login
+		// succeeds, overlapping tab startup even on a slower browser.
+		// No headers or bodies are requested until the page authenticates.
+		if m, ok := box.(*mailbox); ok && err == nil && ctx.Err() == nil {
+			stop := context.AfterFunc(ctx, func() { m.conn.Close() })
+			m.openingAt = time.Now()
+			m.opening = m.c.Select("INBOX", nil)
+			stop()
+		}
 		select {
 		case ready <- result{box, err}:
 		case <-ctx.Done():

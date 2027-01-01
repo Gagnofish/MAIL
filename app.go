@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,8 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	Reset       bool      `json:"reset,omitempty"`
+	Pick        uint64    `json:"pick,omitempty"`
 	Quick       bool      `json:"quick,omitempty"`
 	Scope       string    `json:"scope,omitempty"`
 	Since       string    `json:"since,omitempty"`
@@ -44,6 +47,7 @@ type request struct {
 }
 
 type response struct {
+	RetryMS    int64  `json:"retryMS,omitempty"`
 	Partial    bool   `json:"partial,omitempty"`
 	Cached     bool   `json:"cached,omitempty"`
 	Purge      bool   `json:"purge,omitempty"`
@@ -113,6 +117,7 @@ type inbox interface {
 }
 
 type app struct {
+	reads   readerState
 	sendIDs []string
 	upload  *uploadBuffer
 	updates *updater
@@ -137,6 +142,7 @@ var (
 )
 
 func (a *app) disconnect() {
+	a.reads.reset()
 	a.dropUpload()
 	if a.box != nil {
 		a.box.close()
@@ -150,7 +156,7 @@ func (a *app) disconnect() {
 
 func fail(code string) response { return response{Error: code} }
 
-// Serialize requests per window. Re-read the vault before every mailbox
+// Serialize state changes per window. Re-read the vault before every mailbox
 // operation so another instance cannot keep using a forgotten credential.
 func (a *app) handle(ctx context.Context, q request) response {
 	switch q.Op {
@@ -299,7 +305,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.Op == "expand" {
 			return m.expand(q)
 		}
-		return m.ahead(q)
+		return m.aheadFrom(q, a.prefetchSource(m, c, q))
 	}
 	if q.Op == "pageHint" {
 		if m, ok := a.box.(*mailbox); ok && !m.prefetchPage(q) {
@@ -309,7 +315,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 	}
 	if q.Op == "hint" {
 		if m, ok := a.box.(*mailbox); ok {
-			m.hint(q)
+			return m.hintFrom(q, a.prefetchSource(m, c, q))
 		}
 		return response{}
 	}
@@ -334,7 +340,23 @@ func (a *app) handle(ctx context.Context, q request) response {
 		return r
 	}
 	if q.Op == "read" {
+		if !a.reads.begin(q.Pick) {
+			return fail("cancel")
+		}
+		a.reads.uid = q.UID
 		a.stopPictures()
+	}
+	// Explicit navigation supersedes an unfinished open. An in-place
+	// refresh or flag edit on another row does not change the selection.
+	changedFolder := a.reads.other != nil && a.reads.other.folder != q.Folder
+	navigating := q.Op == "list" && !q.Background && (q.Reset || q.Page || q.Quick || changedFolder)
+	affectsRead := q.Op == "change" && q.Change != "star" && q.Change != "unstar" &&
+		(q.UID == a.reads.uid || slices.Contains(q.UIDs, a.reads.uid))
+	if q.Op == "folder" || navigating || affectsRead {
+		a.reads.interrupt()
+		if q.Op == "folder" || changedFolder || (affectsRead && a.reads.other != nil && a.reads.other.busy()) {
+			a.reads.release()
+		}
 	}
 	stage := q.Op == "stageAttachment"
 	if stage {
@@ -353,7 +375,13 @@ func (a *app) handle(ctx context.Context, q request) response {
 			}
 			a.box, a.account, a.version = box, c.email, c.version
 		}
-		r, err := a.box.query(q)
+		var r response
+		var err error
+		if m, ok := a.box.(*mailbox); ok && q.Op == "read" && q.Pick != 0 && m.selected(q) {
+			r, err = a.readClick(ctx, m, c, q)
+		} else {
+			r, err = a.box.query(q)
+		}
 		if err == nil {
 			if stage {
 				return a.stageBlock(q, r)

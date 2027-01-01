@@ -83,6 +83,7 @@ func (m *mailbox) pageFor(q request) (summaryPage, bool) {
 }
 
 func (m *mailbox) cachedPage(q request) (response, bool) {
+	m.mergeStructures()
 	p, ok := m.pageFor(q)
 	if !ok {
 		return response{}, false
@@ -96,6 +97,7 @@ func (m *mailbox) cachedPage(q request) (response, bool) {
 	r := m.listResponse(box, p.total)
 	r.Messages = slices.Clone(p.messages)
 	r.Cached = true
+	r.Partial = q.Offset == 0 && len(m.cache.structures) > 0
 	m.activate(r.Messages, false)
 	return r, true
 }

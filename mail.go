@@ -25,6 +25,12 @@ const (
 )
 
 type mailbox struct {
+	opening          *imapclient.SelectCommand
+	openingAt        time.Time
+	direct           *clickJob
+	warmSignals      map[uint32]chan struct{}
+	warmSource       *mailbox
+	warmDelay        time.Duration
 	applyFolders     func()
 	foldersDone      <-chan struct{}
 	warming          []imap.UID
@@ -48,30 +54,24 @@ func (m *mailbox) close() {
 	m.cache = readingCache{}
 }
 
-func connect(ctx context.Context, cred credential) (inbox, error) {
+func (p *imapProfile) connect(ctx context.Context, cred credential) (inbox, error) {
 	dial := tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 14 * time.Second, FallbackDelay: 100 * time.Millisecond},
 		Config:    &tls.Config{ServerName: mailHost, MinVersion: tls.VersionTLS12},
 	}
-	// iCloud supports a short IMAP username, and requires a full email
-	// address for some accounts. Both attempts use the same Apple endpoint.
-	name, _, _ := strings.Cut(cred.email, "@")
-	for _, user := range []string{name, cred.email} {
+	return p.authenticate(ctx, cred, func(user string) (inbox, error) {
 		conn, err := dial.DialContext(ctx, "tcp", mailHost+":993")
 		if err != nil {
 			return nil, err
 		}
 		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		defer stop()
 		m, err := login(conn, user, cred.password)
-		stop()
-		if err == nil {
-			return m, nil
-		}
-		if !errors.Is(err, errAuth) {
+		if err != nil {
 			return nil, err
 		}
-	}
-	return nil, errAuth
+		return m, nil
+	})
 }
 
 func login(conn net.Conn, user, password string) (*mailbox, error) {
@@ -108,7 +108,7 @@ func (m *mailbox) query(q request) (response, error) {
 		// Disjoint UID FETCH commands can be pipelined. Never overlap with a
 		// sequence-number FETCH or another FETCH for the same message.
 		_, inHead := m.cache.page.rows[q.UID]
-		if (m.tail == nil || inHead) && (m.pending == nil || (m.warmed != nil && !slices.Contains(m.warming, imap.UID(q.UID)))) && len(m.acknowledgements) < 16 {
+		if m.direct == nil && (m.tail == nil || inHead) && !m.structureBusy(q.UID) && (m.pending == nil || (m.warmed != nil && !slices.Contains(m.warming, imap.UID(q.UID)))) && len(m.acknowledgements) < 16 {
 			stop := time.AfterFunc(timeout, func() { m.conn.Close() })
 			defer stop.Stop()
 			return m.read(q, m.cache.readOnly)
@@ -352,12 +352,8 @@ func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minima
 		if date.IsZero() {
 			date = env.Date
 		}
-		var parts []sectionPart
-		if item.RFC822Size >= splitThreshold {
-			parts = planSections(item.BodyStructure)
-		}
 		r.Messages = append(r.Messages, summary{
-			Attachment: hasAttachment(item.BodyStructure), parts: parts,
+			Attachment: hasAttachment(item.BodyStructure), parts: knownPlan(item.BodyStructure, item.RFC822Size),
 			size: item.RFC822Size, To: to, UID: uint32(item.UID), Name: short(from.Name, 256), From: short(from.Addr(), 320),
 			Subject: short(env.Subject, 800), Date: date.Unix(),
 			Unread: !slices.Contains(item.Flags, imap.FlagSeen), Starred: slices.Contains(item.Flags, imap.FlagFlagged),
@@ -368,6 +364,10 @@ func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minima
 }
 
 func (m *mailbox) activate(rows []summary, fresh bool) {
+	m.activateRows(rows, fresh, false)
+}
+
+func (m *mailbox) activateRows(rows []summary, fresh, first bool) {
 	if m.cache.aheadOffset != m.cache.page.offset || fresh {
 		m.cache.tried = nil
 		m.cache.aheadCount = 0
@@ -377,7 +377,7 @@ func (m *mailbox) activate(rows []summary, fresh bool) {
 	m.cache.plans = make(map[uint32][]sectionPart)
 	for _, row := range rows {
 		m.cache.sizes[row.UID] = row.size
-		if len(row.parts) > 0 {
+		if row.parts != nil {
 			m.cache.plans[row.UID] = row.parts
 		}
 		if b := m.cache.find(row.UID); fresh && b != nil {
@@ -385,11 +385,11 @@ func (m *mailbox) activate(rows []summary, fresh bool) {
 			b.seen = !row.Unread
 		}
 	}
-	if m.cache.validity != 0 && m.cacheableFolder(m.cache.folder) && m.pending == nil && len(m.acknowledgements) == 0 {
-		if m.cache.page.partial {
-			// Most servers send ascending UIDs. Keep the first group short
-			// so the newest message doesn't trail a large warm-up batch.
-			m.warm(rows[:min(len(rows), 3)])
+	if m.cache.validity != 0 && m.cacheableFolder(m.cache.folder) && m.pending == nil && m.direct == nil && !m.structuresPending() && len(m.acknowledgements) == 0 {
+		if first {
+			// An ascending response must not put older bodies before the
+			// newest message, even on a short or already completed page.
+			m.warmBatch(m, rows[:min(len(rows), 3)], warmLimit, true)
 		} else {
 			m.warm(rows)
 		}

@@ -41,10 +41,11 @@ func native(a *app, in io.Reader, out io.Writer) {
 	var writers sync.WaitGroup
 	defer writers.Wait()
 	defer cancel()
-	// Mailbox operations are issued in order. Image requests and Seen
-	// acknowledgements run outside the pipe reader, so a slow image cannot
-	// hold up a later click. Keep multi-frame replies together.
+	// Keep legacy commands in order. Give numbered clicks their own slots:
+	// the newer selection must reach readClick while an older FETCH waits,
+	// even if every image/receipt worker is occupied.
 	var output sync.Mutex
+	clicks := make(chan struct{}, 2)
 	background := make(chan struct{}, 10)
 	send := func(call uint64, r response) bool {
 		data := r.encode(ctx)
@@ -74,8 +75,34 @@ func native(a *app, in io.Reader, out io.Writer) {
 				return
 			}
 		}
-		call, r := a.prepare(ctx, b)
+		var q request
+		err := json.Unmarshal(b, &q)
 		clear(b)
+		call := q.Call
+		if err == nil && q.Op == "read" && q.Pick != 0 && call != 0 {
+			// Backpressure only while both slots are occupied. Never reject
+			// the newest selection just because an older one is winding down.
+			select {
+			case clicks <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			writers.Go(func() {
+				defer func() { <-clicks }()
+				if ctx.Err() != nil {
+					return
+				}
+				r := a.handle(ctx, q)
+				if ctx.Err() == nil && !send(call, r) {
+					cancel()
+				}
+			})
+			continue
+		}
+		r := fail("input")
+		if err == nil {
+			r = a.handle(ctx, q)
+		}
 		if call != 0 && (r.updateWork != nil || r.checkSeen != nil || len(r.batch) > 0) {
 			select {
 			case background <- struct{}{}:

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 )
 
 const (
@@ -30,7 +31,9 @@ type inboxTail struct {
 func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	total := box.NumMessages
 	count := min(firstRows, total)
-	head := m.c.Fetch(sequence(total-count+1, total), listOptions(true))
+	options := listOptions(true)
+	options.BodyStructure = nil
+	head := m.c.Fetch(sequence(total-count+1, total), options)
 	m.applyFolders, m.foldersDone = m.startDiscovery()
 	if total > count {
 		rest := m.c.Fetch(sequence(total-min(pageSize, total)+1, total-count), listOptions(true))
@@ -51,7 +54,7 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	}
 	rows := decodeRows(items, summaryPage{}, false)
 	if err != nil || len(rows) != int(count) {
-		// The normal list path also handles servers rejecting BODYSTRUCTURE.
+		// A malformed envelope or changed range needs a fresh selection.
 		m.finish()
 		return m.query(request{Op: "list", Folder: "INBOX"})
 	}
@@ -66,13 +69,18 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 		m.finishDiscovery()
 	}
 	r := m.listResponse(box, total)
-	r.Partial = !ready || m.cache.page.partial
 	r.Messages = slices.Clone(m.cache.page.messages)
-	m.activate(r.Messages, true)
+	m.activateRows(r.Messages, true, true)
+	m.startStructures(rows)
+	r.Partial = !ready || m.cache.page.partial || len(m.cache.structures) != 0
 	return r, nil
 }
 
 func (m *mailbox) startupReady() bool {
+	return m.rowsReady() && !m.structuresPending()
+}
+
+func (m *mailbox) rowsReady() bool {
 	if m.foldersDone != nil {
 		select {
 		case <-m.foldersDone:
@@ -116,10 +124,10 @@ func (m *mailbox) finishTail() {
 }
 
 func (m *mailbox) expand(q request) response {
-	if q.Folder != "INBOX" || q.Validity == 0 || q.Validity != m.cache.validity || q.Folder != m.cache.folder || q.Offset != 0 {
+	if q.Folder != "INBOX" || q.Validity == 0 || q.Validity != m.cache.validity || q.Folder != m.cache.folder || q.Offset != 0 || m.cache.page.offset != 0 {
 		return response{Warning: "refresh"}
 	}
-	if !m.startupReady() {
+	if !m.rowsReady() || (q.Background && m.structuresPending()) {
 		return response{Warning: "busy"}
 	}
 	m.finishDiscovery()
@@ -129,9 +137,106 @@ func (m *mailbox) expand(q request) response {
 	return response{Warning: "refresh"}
 }
 
+// The first PEEK has already been sent. The other UIDs can fetch their
+// MIME trees immediately. For the same UID wait only for its PEEK tag,
+// since two overlapping FETCH commands have ambiguous untagged replies.
+type structureBatch struct {
+	ids   imap.UIDSet
+	task  *imapTask
+	items []*imapclient.FetchMessageBuffer
+}
+
+func (m *mailbox) startStructures(rows []summary) {
+	var cold, warming imap.UIDSet
+	for _, row := range rows {
+		if row.parts != nil {
+			continue
+		}
+		uid := imap.UID(row.UID)
+		if slices.Contains(m.warming, uid) {
+			warming.AddNum(uid)
+		} else {
+			cold.AddNum(uid)
+		}
+	}
+	start := func(ids imap.UIDSet, after *imapTask) {
+		if len(ids) == 0 {
+			return
+		}
+		b := &structureBatch{ids: ids}
+		b.task = m.background(func() error {
+			if after != nil {
+				<-after.done
+			}
+			var err error
+			b.items, err = m.c.Fetch(ids, &imap.FetchOptions{
+				UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+			}).Collect()
+			return err
+		})
+		m.cache.structures = append(m.cache.structures, b)
+	}
+	start(cold, nil)
+	start(warming, m.pending)
+}
+
+func (m *mailbox) structureWait(uid uint32) <-chan struct{} {
+	for _, b := range m.cache.structures {
+		if !b.ids.Contains(imap.UID(uid)) {
+			continue
+		}
+		if !completed(b.task.done) {
+			return b.task.done
+		}
+		// The collector may have finished since the caller last checked.
+		// Publish the plan before a new reader takes a snapshot of it.
+		m.mergeStructures()
+		break
+	}
+	return nil
+}
+
+func (m *mailbox) structureBusy(uid uint32) bool { return m.structureWait(uid) != nil }
+
+func (m *mailbox) structuresPending() bool {
+	for _, b := range m.cache.structures {
+		if !completed(b.task.done) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only the mailbox owner touches the live cache. Failed or absent trees
+// stay unknown so that a large letter can still use selective fetching.
+func (m *mailbox) mergeStructures() {
+	m.cache.structures = slices.DeleteFunc(m.cache.structures, func(b *structureBatch) bool {
+		if !completed(b.task.done) {
+			return false
+		}
+		if b.task.err == nil {
+			for _, item := range b.items {
+				if b.ids.Contains(item.UID) {
+					m.cache.setStructure(uint32(item.UID), item.BodyStructure)
+				}
+			}
+		}
+		return true
+	})
+}
+
+func (m *mailbox) finishStructures() {
+	for _, b := range m.cache.structures {
+		<-b.task.done
+	}
+	m.mergeStructures()
+}
+
 // When the user is reading, continue down the current page in small,
 // bounded PEEK groups. Don't evict and re-download the same UID in a loop.
-func (m *mailbox) ahead(q request) response {
+func (m *mailbox) ahead(q request) response { return m.aheadFrom(q, m) }
+
+func (m *mailbox) aheadFrom(q request, source *mailbox) response {
 	if q.Validity == 0 || m.cache.validity != q.Validity || q.Folder != m.cache.folder || !m.cacheableFolder(q.Folder) {
 		return response{}
 	}
@@ -144,6 +249,11 @@ func (m *mailbox) ahead(q request) response {
 	}
 	if m.cache.tried == nil {
 		m.cache.tried = make(map[uint32]bool)
+	}
+	// Slow transfers get smaller bursts. Leave the click path some bandwidth.
+	width := 4
+	if m.warmDelay > 500*time.Millisecond {
+		width = 2
 	}
 	var group []summary
 	var size int64
@@ -158,13 +268,13 @@ func (m *mailbox) ahead(q request) response {
 		m.cache.tried[r.UID] = true
 		size += r.size
 		m.cache.aheadCount += r.size
-		if len(group) >= 4 {
+		if len(group) >= width {
 			break
 		}
 	}
 	if len(group) == 0 {
 		return response{}
 	}
-	m.warmBodies(group, 256<<10)
-	return response{Warning: "more"}
+	m.warmFrom(source, group, 256<<10)
+	return response{Warning: "more", RetryMS: max(85, min(650, m.warmDelay.Milliseconds()))}
 }

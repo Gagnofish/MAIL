@@ -121,8 +121,60 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 	return parts
 }
 
+// A nil plan means no tree was received. An empty, non-nil plan means
+// the tree was inspected and this message needs a whole-body fetch.
+func knownPlan(tree imap.BodyStructure, size int64) []sectionPart {
+	if tree == nil {
+		return nil
+	}
+	if size == 0 || size >= splitThreshold {
+		if parts := planSections(tree); len(parts) > 0 {
+			return parts
+		}
+	}
+	return []sectionPart{}
+}
+
+func (c *readingCache) setStructure(uid uint32, tree imap.BodyStructure) []sectionPart {
+	parts := knownPlan(tree, c.sizes[uid])
+	c.savePlan(uid, parts, hasAttachment(tree))
+	return parts
+}
+
+// The foreground reader can discover a plan before the full page is
+// ready. Keep both positive and negative results for the next click.
+func (c *readingCache) rememberPlan(uid uint32, parts []sectionPart) {
+	c.savePlan(uid, parts, len(parts) > 0)
+}
+
+// Apply only immutable metadata. Keep locally changed flags and never
+// modify a row slice already handed to the caller.
+func (c *readingCache) savePlan(uid uint32, parts []sectionPart, attachment bool) {
+	if _, visible := c.sizes[uid]; !visible || parts == nil {
+		return
+	}
+	if c.plans != nil {
+		c.plans[uid] = parts
+	}
+	if _, ok := c.page.rows[uid]; ok {
+		for i := range c.page.messages {
+			row := &c.page.messages[i]
+			if row.UID == uid {
+				row.Attachment = row.Attachment || attachment
+				row.parts = parts
+				c.page.rows[uid] = *row
+				break
+			}
+		}
+	}
+}
+
 func (m *mailbox) structure(uid imap.UID) ([]sectionPart, error) {
-	if parts := m.cache.plans[uint32(uid)]; len(parts) > 0 {
+	if done := m.structureWait(uint32(uid)); done != nil {
+		<-done
+	}
+	m.mergeStructures()
+	if parts := m.cache.plans[uint32(uid)]; parts != nil {
 		return parts, nil
 	}
 	items, err := m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true}}).Collect()
@@ -131,7 +183,7 @@ func (m *mailbox) structure(uid imap.UID) ([]sectionPart, error) {
 	}
 	for _, item := range items {
 		if item.UID == uid && item.BodyStructure != nil {
-			return planSections(item.BodyStructure), nil
+			return m.cache.setStructure(uint32(uid), item.BodyStructure), nil
 		}
 	}
 	return nil, nil

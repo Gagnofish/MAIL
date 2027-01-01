@@ -163,6 +163,11 @@ def check(p):
     wait('!checking && $("list").children.length===4')
     assert p.locator(".message.active").get_attribute("data-uid") == "2"
     p.locator('[data-uid="3"]').click()
+    wait("active?.m.uid===3 && active.body==='other'")
+    before = run("calls.filter(x=>x.op==='read').length")
+    p.locator('[data-uid="3"]').click()
+    assert run("calls.filter(x=>x.op==='read').length") == before
+    assert run("calls.filter(x=>x.op==='read').slice(-2).every((x,i,a)=>x.pick>0 && (!i || x.pick>a[0].pick))")
     run("finishBody({receipt:55,body:'older'})")
     wait("active?.m.uid===3 && !!window.finishSeen")
     assert not p.locator('[data-uid="2"].unread').count()

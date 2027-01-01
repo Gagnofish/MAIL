@@ -54,6 +54,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 		defer close(queue)
 		reader := bufio.NewReader(srv)
 		seen := map[int]string{}
+		slow, _ := strconv.Atoi(os.Getenv("MAIL_SLOW_UID"))
 		raw := "From: Sender <sender@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nMessage " + strings.Repeat("abcde\r\n", 8192)
 		for {
 			line, err := reader.ReadString('\n')
@@ -73,7 +74,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 				fmt.Fprint(&out, "* CAPABILITY IMAP4rev1 MOVE\r\n")
 			case strings.HasPrefix(cmd, "LIST "):
 				fmt.Fprint(&out, "* LIST () \"/\" INBOX\r\n* LIST (\\Trash) \"/\" Trash\r\n* LIST (\\Archive) \"/\" Archive\r\n")
-			case strings.HasPrefix(cmd, "SELECT "):
+			case strings.HasPrefix(cmd, "SELECT "), strings.HasPrefix(cmd, "EXAMINE "):
 				fmt.Fprint(&out, "* 65 EXISTS\r\n* FLAGS (\\Seen \\Flagged)\r\n* OK [UIDVALIDITY 42] valid\r\n* OK [UIDNEXT 66] next\r\n")
 			case strings.HasPrefix(cmd, "FETCH "), strings.HasPrefix(cmd, "UID FETCH "):
 				for _, set := range strings.Split(strings.Fields(strings.TrimPrefix(cmd, "UID "))[1], ",") {
@@ -87,18 +88,27 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 						return
 					}
 					for i := first; i <= last; i++ {
+						body := raw
+						if i == slow {
+							// Keep this one larger than the prefetch limit. Only
+							// the explicit click should cause a slow download.
+							body += strings.Repeat("a", 230<<10)
+							if strings.Contains(cmd, "BODY.PEEK[]") {
+								deadline = deadline.Add(800 * time.Millisecond)
+							}
+						}
 						fmt.Fprintf(&out, "* %d FETCH (UID %d FLAGS (%s)", i, i, seen[i])
 						if strings.Contains(cmd, "RFC822.SIZE") {
-							fmt.Fprintf(&out, " RFC822.SIZE %d", len(raw))
+							fmt.Fprintf(&out, " RFC822.SIZE %d", len(body))
 						}
 						if strings.Contains(cmd, "ENVELOPE") {
 							fmt.Fprintf(&out, ` ENVELOPE (NIL "Subject %d" (("Sender" NIL "sender" "example.org")) NIL NIL NIL NIL NIL NIL NIL)`, i)
 						}
 						if strings.Contains(cmd, "BODYSTRUCTURE") {
-							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(raw))
+							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(body))
 						}
 						if strings.Contains(cmd, "BODY.PEEK[]") {
-							fmt.Fprintf(&out, " BODY[]<0> {%d}\r\n%s", len(raw), raw)
+							fmt.Fprintf(&out, " BODY[]<0> {%d}\r\n%s", len(body), body)
 						}
 						fmt.Fprint(&out, ")\r\n")
 					}
