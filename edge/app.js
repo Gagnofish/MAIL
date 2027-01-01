@@ -899,6 +899,7 @@ function resetView() {
     v.observer.disconnect();
     v.styles?.remove();
     v.sourceWatch?.disconnect();
+    v.textWatch?.disconnect();
     cancelAnimationFrame(v.animation);
     for (const url of v.blobs.values()) URL.revokeObjectURL(url);
   }
@@ -914,6 +915,150 @@ function fitLetter(v) {
     fitNow(v);
   });
 }
+// Keep the gutters of fixed-width tables when measuring overflow. scrollWidth
+// alone can end at the table's right edge, before the last padding or margin.
+function fitWidth(el,width) {
+  if (el.style.zoom!=="1") el.style.setProperty("zoom","1","important");
+  const natural=el.scrollWidth;
+  if (natural<=width+1) return;
+  const old=el.style.minWidth, priority=el.style.getPropertyPriority("min-width");
+  el.style.setProperty("min-width","min-content","important");
+  const intrinsic=el.scrollWidth;
+  el.style.setProperty("min-width",old,priority);
+  // Don't let a long, otherwise wrappable word shrink the whole message.
+  const full=intrinsic>natural && intrinsic-natural<=Math.min(160,natural*.25) ? intrinsic : natural;
+  el.style.setProperty("zoom",String(Math.max(.4,width/full)),"important");
+}
+
+// A 100% content box plus its own padding is wider than the viewport at
+// *every* zoom. Correct just these outer boxes, including after media changes.
+function fitPageBoxes(v,doc) {
+  for (const restore of v.restoreBoxes || []) restore();
+  v.restoreBoxes=[];
+  for (const el of [doc.documentElement,doc.body]) {
+    if (!el.computedStyleMap) continue;
+    const map=el.computedStyleMap(), css=doc.defaultView.getComputedStyle(el);
+    if (css.boxSizing!=="content-box" ||
+        !["width","min-width"].some(k=>map.get(k)?.toString()==="100%") ||
+        ![css.paddingLeft,css.paddingRight,css.borderLeftWidth,css.borderRightWidth].some(parseFloat)) continue;
+    const old=el.style.boxSizing, priority=el.style.getPropertyPriority("box-sizing");
+    el.style.setProperty("box-sizing","border-box","important");
+    v.restoreBoxes.push(()=>el.style.setProperty("box-sizing",old,priority));
+  }
+}
+
+// Find an outer sheet, not a logo, individual card, or nested call to action.
+// Stop at the first painted level. Never read message text or image pixels to
+// pick a colour. Keep this walk bounded even for very large table layouts.
+function paperPlan(doc,width) {
+  const css=el=>doc.defaultView.getComputedStyle(el);
+  const root=css(doc.documentElement), white="rgb(255, 255, 255)";
+  if (!blankPaint(root) && (root.backgroundImage!=="none" || root.backgroundColor!==white)) return;
+  let budget=64, explicit=!blankPaint(root), footer=false;
+  const panels=[];
+  function walk(el) {
+    if (--budget<0) return false;
+    const s=css(el);
+    if (s.display==="none" || s.opacity==="0") return true;
+    const r=el.getBoundingClientRect();
+    if (r.height<1 && s.overflowY==="hidden") return true;
+    if (s.visibility!=="visible" || s.opacity!=="1" || s.backgroundImage!=="none" ||
+        s.boxShadow!=="none" || s.borderRadius!=="0px" ||
+        [s.borderTopWidth,s.borderBottomWidth,s.borderLeftWidth,s.borderRightWidth].some(parseFloat)) return false;
+    if (!blankPaint(s)) {
+      const color=s.backgroundColor;
+      if (color===white) explicit=true;
+      else {
+        const rgb=/^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+        // Leave pale cards and tinted stationery on their original canvas.
+        if (!rgb || (Number(rgb[1])+2*Number(rgb[2])+Number(rgb[3]))/4>160 ||
+            r.width<width*.55 || r.height<24 || Math.abs(r.left+r.right-width)>4 ||
+            !["block","flow-root","flex","grid","table","table-cell","table-row","table-row-group"].includes(s.display)) return false;
+        panels.push({el,color,r});
+        return true;
+      }
+    }
+    if (["img","hr","svg","input"].includes(el.localName)) return false;
+    for (const n of el.childNodes) {
+      if (n.nodeType===3 && /\S/.test(n.data)) return false;
+      if (n.nodeType!==1) continue;
+      // A separate footer can contain dark text, links or transparent logos.
+      // Extend only the main row sideways. Never paint over the next row.
+      if (panels.length && explicit && n.getBoundingClientRect().top>=panels.at(-1).r.bottom-1 &&
+          panels[0].r.height>=180 && panels[0].r.top<=4) {
+        footer=true;
+        return true;
+      }
+      if (!walk(n)) return false;
+    }
+    return true;
+  }
+  if (!walk(doc.body) || !panels.length) return;
+  const first=panels[0], last=panels.at(-1);
+  if (panels.some((p,i)=>p.color!==first.color || (i && Math.abs(p.r.top-panels[i-1].r.bottom)>2))) return;
+  // Translated text can extend below a fixed-height block. Count visible
+  // overflow as part of the sheet instead of dropping its backdrop.
+  const overflow=css(last.el).overflowY==="visible" ? Math.max(0,last.el.scrollHeight-last.el.clientHeight) : 0;
+  const extra=overflow*last.r.height/Math.max(1,last.el.offsetHeight);
+  if (!footer && last.r.bottom-first.r.top+extra<doc.documentElement.scrollHeight*.55) return;
+  if (!explicit) return {color:first.color};
+  let target=first.el;
+  // A collapsed cell has no separate border painting area. Prefer its table
+  // when the two occupy the same vertical extent.
+  if (["td","th","tr","tbody"].includes(target.localName)) {
+    const table=target.closest("table");
+    if (table && Math.abs(table.getBoundingClientRect().height-first.r.height)<1) target=table;
+  }
+  const tc=css(target);
+  if (tc.borderImageSource!=="none" || tc.backgroundImage!=="none" ||
+      !["block","flow-root","flex","grid","table","table-cell"].includes(tc.display)) return;
+  let collapsed;
+  if (tc.display==="table-cell" && tc.borderCollapse==="collapse") {
+    // Collapsed cells suppress border images in Chromium. Only separate
+    // a single-column, borderless table with zero extra spacing.
+    collapsed=target.closest("table");
+    if (!collapsed || collapsed.rows.length>24) return;
+    for (const row of collapsed.rows) {
+      if (row.cells.length!==1) return;
+      for (const item of [row,row.cells[0]]) {
+        const s=css(item);
+        if ([s.borderTopWidth,s.borderBottomWidth,s.borderLeftWidth,s.borderRightWidth].some(parseFloat)) return;
+      }
+    }
+  }
+  return {color:first.color,target,footer,collapsed};
+}
+
+function paintPaper(v,doc) {
+  if (matchMedia("(forced-colors: active)").matches || v.simple) return;
+  const plan=paperPlan(doc,v.frame.clientWidth);
+  if (!plan) return;
+  const changes=[];
+  function paint(el,key,value) {
+    const old=el.style.getPropertyValue(key), priority=el.style.getPropertyPriority(key);
+    el.style.setProperty(key,value,"important");
+    changes.push(()=>el.style.setProperty(key,old,priority));
+  }
+  v.restorePaper=()=>changes.forEach(restore=>restore());
+  if (!plan.target) {
+    // Chromium gives a light document in a dark iframe an opaque white
+    // canvas. Set the backdrop inside that document, not behind the frame.
+    paint(v.surface || doc.documentElement,"background-color",plan.color);
+    return;
+  }
+  const dest=el=>v.surface ? v.originals.get(el) : el;
+  const node=dest(plan.target);
+  if (!node) return;
+  if (plan.collapsed) {
+    paint(dest(plan.collapsed),"border-spacing","0");
+    paint(dest(plan.collapsed),"border-collapse","separate");
+  }
+  // Border image outset paints outside a rectangular panel without changing
+  // its width, wrapping, hit targets or scroll range. The reader clips it.
+  const outset=plan.footer?"0 100vw":"100vmax";
+  paint(node,"border-image","linear-gradient("+plan.color+","+plan.color+") 0 fill / 0 / "+outset);
+}
+
 function fitNow(v) {
   if (v.animation) {cancelAnimationFrame(v.animation);v.animation=0;}
   if (v !== currentView || $("richArea").hidden) return;
@@ -926,12 +1071,23 @@ function fitNow(v) {
     return;
   }
   if (!f.clientWidth) return;
+  const changed=v.boxWidth!==f.clientWidth || v.themeDirty;
+  const repaint=changed || v.artDirty || !v.paperReady || !v.surface;
+  if (repaint) {
+    v.restorePaper?.();
+    v.restorePaper=null;
+  }
+  if (changed) {
+    v.boxWidth=f.clientWidth;
+    fitPageBoxes(v,doc);
+  }
   v.width=f.clientWidth;
   if (v.surface) {
     const resized=v.layoutWidth!==f.clientWidth || v.themeDirty;
     v.themeDirty=false;
     v.layoutWidth=f.clientWidth;
     try {
+      if (resized) fitWidth(doc.documentElement,f.clientWidth);
       if (resized || v.artDirty) v.syncStyles(!resized);
       v.artDirty=false;
     } catch {
@@ -944,20 +1100,18 @@ function fitNow(v) {
       fitLetter(v);
       return;
     }
-    if (v.surface.style.zoom!=="1") v.surface.style.zoom="1";
-    const natural=v.surface.scrollWidth;
-    if (natural>f.clientWidth+1) v.surface.style.zoom=String(Math.max(.4,f.clientWidth/natural));
+    fitWidth(v.surface,f.clientWidth);
+    if (repaint) {
+      paintPaper(v,doc);
+      v.paperReady=true;
+    }
     return;
   }
   const root = doc.documentElement;
-  root.style.setProperty("zoom","1","important");
-  f.style.height = "1px";
-  const natural = root.scrollWidth;
-  if (natural > f.clientWidth + 1) {
-    // Fixed-width newsletters are common. Keep their column layout intact.
-    root.style.setProperty("zoom",String(Math.max(.4,f.clientWidth/natural)),"important");
-  }
-  f.style.height = Math.min(100000,Math.max(32,root.scrollHeight + 2)) + "px";
+  f.style.height="1px";
+  fitWidth(root,f.clientWidth);
+  f.style.height=Math.min(100000,Math.max(1,root.scrollHeight))+"px";
+  paintPaper(v,doc);
   f.style.visibility="";
 }
 for (const query of ["(prefers-color-scheme: dark)","(forced-colors: active)"]) {
@@ -1051,7 +1205,7 @@ const readingTags = new Set(("div span p br hr wbr h1 h2 h3 h4 h5 h6 blockquote 
 // on these properties would freeze columns when translated text grows.
 const relativeStyle = ("width min-width max-width height min-height max-height "+
   "margin-top margin-bottom margin-left margin-right padding-top padding-bottom padding-left padding-right "+
-  "flex-basis line-height vertical-align").split(" ");
+  "flex-basis line-height vertical-align grid-template-columns grid-template-rows").split(" ");
 const paintStyle = ("background-color background-position-x background-position-y background-repeat "+
   "background-size background-origin background-clip background-blend-mode").split(" ");
 const readingStyle = ("display box-sizing aspect-ratio box-shadow text-shadow "+
@@ -1059,7 +1213,7 @@ const readingStyle = ("display box-sizing aspect-ratio box-shadow text-shadow "+
   "text-align text-transform text-indent text-decoration-line text-decoration-style text-decoration-color "+
   "white-space overflow-wrap word-break direction unicode-bidi visibility opacity empty-cells "+
   "text-decoration-thickness text-underline-offset text-align-last text-overflow hyphens writing-mode "+
-  "grid-auto-flow grid-auto-columns grid-auto-rows justify-items justify-self align-content order "+
+  "grid-column-start grid-column-end grid-row-start grid-row-end grid-template-areas grid-auto-flow grid-auto-columns grid-auto-rows justify-items justify-self align-content order "+
   "overflow-x overflow-y "+
   "border-collapse border-spacing table-layout caption-side list-style-type list-style-position object-fit object-position "+
   "float clear flex-direction flex-wrap flex-grow flex-shrink justify-content align-items align-self "+
@@ -1097,7 +1251,27 @@ function blankPaint(css) {
 // Browsers propagate the body's paint to the entire canvas if the root
 // is transparent. A nested div normally stops at the body margin instead.
 function paintCanvas(v,doc,surface,body) {
-  const root=doc.defaultView.getComputedStyle(doc.documentElement);
+  const html=doc.documentElement;
+  const root=doc.defaultView.getComputedStyle(html);
+  // The page canvas covers the viewport, whereas HTML's own padding, border,
+  // width constraint or flex/grid layout belongs *inside* that canvas.
+  const sized=html.computedStyleMap();
+  const needsBox=root.display!=="block" || root.maxWidth!=="none" ||
+    sized.get("width")?.toString()!=="auto" ||
+    ["Top","Right","Bottom","Left"].some(side=>parseFloat(root["margin"+side]) ||
+      parseFloat(root["padding"+side]) || parseFloat(root["border"+side+"Width"]));
+  if (needsBox || v.rootBox) {
+    if (!v.rootBox) {
+      v.rootBox=element("div","","letterNode");
+      surface.append(v.rootBox);
+      v.rootBox.append(body);
+    }
+    const box=v.rootBox;
+    styleWriter({})(html,box,root);
+    box.style.backgroundColor="transparent";
+    if (root.display==="block") box.style.display="flow-root";
+    box.style.overflow="visible";
+  }
   const page=doc.defaultView.getComputedStyle(doc.body);
   const propagate=blankPaint(root) && !blankPaint(page);
   const source=propagate ? page : root;
@@ -1237,6 +1411,7 @@ async function buildReader(v,doc,html) {
   const surface = document.createElement("div");
   surface.className="letterPage";
   surface.translate=true;
+  v.originals=new WeakMap();
   v.outputImages = new Map();
   v.localURLs = new Set(v.blobs.values());
   v.simple=basicLetter(doc);
@@ -1280,6 +1455,7 @@ async function buildReader(v,doc,html) {
       dst.alt=src.alt;
       dst.referrerPolicy="no-referrer";
     }
+    v.originals.set(src,dst);
     pairs.push([src,dst]);
     for (const child of src.childNodes) {
       const next = copy(child,depth+1);
@@ -1331,6 +1507,8 @@ async function buildReader(v,doc,html) {
     layoutBytes+=bytes;
     pruneLayouts();
   }
+  v.restorePaper?.();
+  v.restorePaper=null;
   v.surface=surface;
   v.layoutWidth=width;
   v.syncStyles = imagesOnly=>{
@@ -1441,7 +1619,15 @@ function showRich(view,key) {
     v.readerReady=buildReader(v,frame.contentDocument,view.html).catch(()=>{
       v.styles?.remove();
       // Unusual/oversized layouts keep the original isolated reader.
-    }).finally(()=>v.sourceWatch?.disconnect());
+    }).finally(()=>{
+      v.sourceWatch?.disconnect();
+      if (v!==currentView) return;
+      // A translator can change line lengths long after the initial fit.
+      // Observe content, never our own style or zoom adjustments.
+      v.textWatch=new MutationObserver(()=>fitLetter(v));
+      v.textWatch.observe(v.surface || frame.contentDocument.body,
+        {subtree:true,childList:true,characterData:true});
+    });
     if (!v.started && view.remote?.length) {
       v.started=true;
       loadPictures(v,view.remote);

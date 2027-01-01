@@ -2,7 +2,7 @@
 
 在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-**正式版 1.14.0**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.14.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.14.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.14.0/SHA256SUMS.txt)
+**正式版 1.14.1**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.14.1/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.14.1/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.14.1/SHA256SUMS.txt)
 
 ![MAIL 浅色模式，从左到右依次为邮箱列表、收件箱和带有雪山与帆船插画的邮件正文](docs/screenshots/inbox.png)
 
@@ -14,7 +14,7 @@
 
 ## 安装
 
-**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.14.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.14.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已使用 1.6 或更高版本的收藏夹入口，可直接在 MAIL 内[更新](#更新)。
+**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.14.1/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.14.1/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已使用 1.6 或更高版本的收藏夹入口，可直接在 MAIL 内[更新](#更新)。
 
 1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
 2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
@@ -131,6 +131,8 @@ iCloud.com 的 VIP 名单、云端规则、自动清理、自动转发、别名�
 - 列表会请求邮件结构以识别附件。部分服务器会省略结构，回形针会在打开后补上。打开 512 KiB 以上的邮件时，MAIL 会尽量把较大的普通附件与正文分开，只在下载或转发需要时取回文件。内嵌图片仍随正文显示。如果服务器不支持分段读取或邮件结构特殊，会回退到整封读取。已知无法分段的邮件在列表信息有效时会跳过重复的结构查询。首次打开这类邮件仍可能需要等待。
 
 ## 图文排版
+
+对于居中的深色整页模板，MAIL 会尽量用主体颜色填满两侧和底部的空白。下方另有联系信息、退订链接等浅底内容时，会保留独立的页脚。切换宽窄窗口或使用网页翻译后会重新测量排版。
 
 正文会尽量保留发件人指定的底色、渐变、背景图、表格间距和图片比例。切换 Windows 深浅主题或调整阅读栏宽度时，会重新应用邮件中的相应样式。指定了浅色背景的邮件在深色界面中仍可能保持浅色。外部字体、脚本、交互表单和部分复杂样式受到限制，显示效果可能与 iCloud.com 有差异。
 

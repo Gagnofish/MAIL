@@ -18,7 +18,7 @@ def fixtures():
 
 
 def check(browser):
-    root, card, banner, fade, ink, rule = fixtures()
+    root, card, banner, fade, ink, rule, *_ = fixtures()
     p, errors = page(browser)
     run = p.evaluate
     p.set_viewport_size({"width": 1370, "height": 820})

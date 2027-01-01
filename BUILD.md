@@ -7,7 +7,7 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.14.0 --product-version 1.14.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.14.1 --product-version 1.14.1
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -51,12 +51,27 @@ Windows 托管测试机使用独立 Edge 配置文件和虚构邮箱。在首次
 | [Proton Mail](https://github.com/ProtonMail/WebClients/blob/eda401b23cb2edbc4721c9bff401e7960bb36a5b/packages/mail-message/src/helpers/message/trackers.ts#L10-L40) | 跟踪资源与可见图片分开计数 |
 | [Mihomo 地址池](https://github.com/MetaCubeX/mihomo/blob/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0/component/fakeip/pool.go#L169-L189) · [TUN 配置](https://github.com/MetaCubeX/mihomo/blob/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0/config/config.go#L1690-L1716) · [Wintun](https://github.com/WireGuard/wintun/blob/ec0a6b98456fe1ba52567bb2add4bbf5f64315a1/driver/wintun.inf) | 合成地址分配、预留地址与 Windows 虚拟网卡类型 |
 
+## 正文显示回归测试
+
+使用合成邮件即可复测，无需登录。安装 Go、Chromium、Python Playwright 和 Pillow 后，在仓库根目录运行下列命令。
+
+```sh
+python3 -B tools/canvas_test.py
+python3 -B tools/geometry_test.py
+python3 -B tools/appearance_test.py
+python3 -B tools/layout_test.py
+```
+
+- 颜色测试检查正文、两侧和底部的实际像素，覆盖透明背景、白色外表格、相邻色块、渐变和独立页脚。另用 Go 生成样本，在隔离阅读和可翻译视图分别模拟图片到达与长译文。可运行 `python3 -B tools/canvas_test.py v1.14.0` 对照旧前端。旧版会触发断言。
+- 几何测试在两种主题下改变窗口宽度，比较两个视图的列宽、外边距、内边距、边框和文字位置。
+- 发布流程中的 `tools/check-reader.cjs` 在 Windows 上使用安装后的 Edge 扩展和临时测试邮箱。除了原有的翻译和图片检查，还在深浅主题下验证深色模板的左右和底部像素，以及浅色页脚。检查失败会阻止该次自动发布。仅使用 `paper_samples_test.go` 生成的测试邮件，截图只在内存中处理。
+
 ## 发布新版本
 
-使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.14.0`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
+使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.14.1`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
 
 GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，核对单文件下载与自动更新包中的程序一致并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
-可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.14.0` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.14.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
 
 如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。

@@ -27,6 +27,32 @@ fs.writeFileSync(join(probe,"test.js"), `
   watch.observe(document.body,{childList:true,subtree:true});
 `);
 
+// Exercise the installed reader, including its real Go sanitizer. Sample the
+// painted result so a later CSS rule cannot silently bring the gutters back.
+async function checkCanvas(p) {
+  await p.setViewportSize({width:1650,height:1080});
+  for (const scheme of ["light","dark"]) {
+    await p.emulateMedia({colorScheme:scheme});
+    for (const uid of [2,3,4]) {
+      await p.locator('.message[data-uid="'+uid+'"] .openRow').click();
+      await p.waitForFunction(id=>active?.m.uid===id && currentView?.surface && !currentView.animation,uid);
+      const sheet=p.locator(".letterPage");
+      const png=await sheet.screenshot({scale:"css",animations:"disabled"});
+      const [left,right,bottom]=await p.evaluate(async data=>{
+        const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(data), c=>c.charCodeAt(0))],{type:"image/png"}));
+        const {width:w,height:h}=bitmap;
+        const ctx=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true});
+        ctx.drawImage(bitmap,0,0);
+        const rgb=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3));
+        return [rgb(4,55),rgb(w-5,55),rgb(4,h-5)];
+      },png.toString("base64"));
+      const ink=[34,43,55];
+      assert.deepEqual([left,right,bottom],[ink,ink,uid===2?ink:[255,255,255]],scheme+" sample "+uid);
+    }
+  }
+  console.log("Edge pixel checks passed for light and dark canvas, tables and footer contrast.");
+}
+
 async function check(legacy) {
   const file = join(extension,"open.js");
   const manifest = join(extension,"manifest.json");
@@ -86,6 +112,7 @@ async function check(legacy) {
     assert.deepEqual(images,[true]);
     assert.equal(await p.locator("#pictureStatus").isVisible(),false);
     console.log("Isolated image recovery, proportional layout and tracking pixel test passed.");
+    if (!legacy) await checkCanvas(p);
     await p.reload();
     await p.locator(".message").first().waitFor();
     await p.close();

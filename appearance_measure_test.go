@@ -46,7 +46,7 @@ func TestAppearanceFixtures(t *testing.T) {
 		`<p style="color:#202124">Sender ink</p>`,
 		`<body><div>Heading</div><style>p { color:#24292f }</style><p>Body rule</p></body>`,
 	}
-	for _, body := range messages {
+	for _, body := range append(messages, paperSamples()...) {
 		v := renderMail(body, "", map[string]*picture{"logo": {Type: "image/png", Data: icon}})
 		if v == nil {
 			t.Fatal("missing fixture")
