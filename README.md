@@ -2,7 +2,7 @@
 
 Open your iCloud inbox from a Microsoft Edge favorite on Windows 10 or 11. MAIL is an independent email client with an English interface, a Simplified Chinese option, and light and dark themes that follow Windows.
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.1) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.2) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/SHA256SUMS.txt)
 
 ![MAIL showing mailboxes, the inbox, and an illustrated newsletter in the reading pane](docs/screenshots/inbox.png)
 

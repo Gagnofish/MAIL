@@ -27,8 +27,11 @@ func TestTimingTab(t *testing.T) {
 }
 
 func timingConnect(ctx context.Context, _ credential) (inbox, error) {
-	const delay = 120 * time.Millisecond
+	delay := 120 * time.Millisecond
 	rate := time.Duration(4 << 20)
+	if os.Getenv("MAIL_HIGH_LATENCY") == "1" {
+		delay, rate = 280*time.Millisecond, 1<<20
+	}
 	complex := os.Getenv("MAIL_MIME") == "1"
 	attachment := os.Getenv("MAIL_FILE") == "1"
 	var medium string

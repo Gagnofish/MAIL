@@ -50,15 +50,22 @@ func roleOf(box *imap.ListData) string {
 
 func (m *mailbox) discover() { m.beginDiscovery()() }
 
+// When a large first message needs a second request, allow up to two
+// measured round trips for its MIME tree and the two neighboring PEEKs.
+// Clamp before multiplying. A ready tree releases the wait immediately.
+func discoveryGrace(elapsed time.Duration) time.Duration {
+	return 2 * min(300*time.Millisecond, max(100*time.Millisecond, elapsed))
+}
+
 // LIST and SELECT are independent. Put both commands on the wire before
 // waiting for either reply. Drain LIST concurrently for large folder sets.
 func (m *mailbox) beginDiscovery() func() {
 	queued := make(chan struct{})
-	apply, _ := m.startDiscovery(queued, nil)
+	apply, _ := m.startDiscovery(queued, nil, 0)
 	<-queued
 	return apply
 }
-func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struct{}) (func(), <-chan struct{}) {
+func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struct{}, headDelay time.Duration) (func(), <-chan struct{}) {
 	var options *imap.ListOptions
 	caps := m.c.Caps()
 	if caps.Has(imap.CapListExtended) {
@@ -80,7 +87,7 @@ func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struc
 		if beforeList != nil {
 			select {
 			case <-beforeList:
-			case <-time.After(200 * time.Millisecond):
+			case <-time.After(discoveryGrace(headDelay)):
 			}
 		}
 		cmd := m.c.List("", "*", options)

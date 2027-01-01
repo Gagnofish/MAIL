@@ -2,6 +2,14 @@
 
 [MAIL](../README.md) starts a new iCloud connection when you open an Edge favorite. It does not keep an on-disk mailbox cache. A cold start still includes connection setup, authentication, mailbox selection and the first message list.
 
+## High-latency connections in 1.16.2
+
+When the newest message is large enough to read in parts, a slow connection can take longer than 200 ms to return its structure. In 1.16.1, the folder listing could then get ahead of the text. MAIL now times the first summary fetch and allows up to twice that time for the structure request, with a minimum timeout of 200 ms and a maximum of 600 ms. The request can proceed immediately when the structure arrives. The timeout applies only to the folder listing. It never blocks the first inbox rows.
+
+This trade-off gives the reader priority. On a slow server, the folder list can appear up to 400 ms later than before. Ordinary messages use the same path as 1.16.1. The transfer limits and read flags are unchanged.
+
+To reproduce the slow connection, use the measurement setup below with 1.16.1 and 1.16.2 and add `MAIL_HIGH_LATENCY=1` to the PDF test. It sets the simulated round trip to 280 ms and the transfer rate to 1 MiB/s. The measurements in the table below are for the previous comparison.
+
 ## What changed in 1.16.1
 
 - **MAIL prepares the first message earlier.** The newest ten rows load separately from the rest of the page. A message of up to 256 KiB at the top of the list can get ahead of folder discovery. The initial body transfer budget stays at 384 KiB.

@@ -49,6 +49,7 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	count := min(firstRows, total)
 	options := listOptions(true)
 	options.BodyStructure = nil
+	headStart := time.Now()
 	head := m.c.Fetch(sequence(total-count+1, total), options)
 	if total > count {
 		// Large BODYSTRUCTURE replies can hold up the first small body
@@ -66,6 +67,7 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 		m.tail = tail
 	}
 	items, err := head.Collect()
+	headDelay := time.Since(headStart)
 	var status *imap.Error
 	if err != nil && !errors.As(err, &status) {
 		return response{}, err
@@ -99,7 +101,7 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	// enumerating folders. Do not block the first screen on the LIST write.
 	queued := make(chan struct{})
 	beforeList := m.startStructures(r.Messages, trees, queued)
-	m.applyFolders, m.foldersDone = m.startDiscovery(queued, beforeList)
+	m.applyFolders, m.foldersDone = m.startDiscovery(queued, beforeList, headDelay)
 	r.Partial = true
 	return r, nil
 }

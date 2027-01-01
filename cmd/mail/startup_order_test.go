@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+func TestDiscoveryGrace(t *testing.T) {
+	for _, tc := range []struct{ elapsed, want time.Duration }{
+		{0, 200}, {60, 200}, {120, 240}, {280, 560}, {300, 600}, {5000, 600},
+	} {
+		if got := discoveryGrace(tc.elapsed * time.Millisecond); got != tc.want*time.Millisecond {
+			t.Fatalf("measured %d ms, got %s, want %d ms", tc.elapsed, got, tc.want)
+		}
+	}
+}
+
 // Model an IMAP server that processes commands in order and spends a long
 // time enumerating folders. The first reader should already have its messages.
 func TestStartupBeforeFolderList(t *testing.T) {
