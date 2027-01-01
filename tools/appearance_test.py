@@ -135,6 +135,32 @@ def check(browser):
     p.wait_for_timeout(360)
     assert run('document.getElementById("body").innerText==="new"')
     print("Complete long plain text, selection, deferred layout and fast switching passed")
+    assert run("""async view=>{
+      const old=api;
+      let reads=0;
+      api=(op,data,...args)=>{
+        if (op!=="read") return old(op,data,...args);
+        reads++;
+        return Promise.resolve({view,seen:true,body:rawText});
+      };
+      const row=document.querySelector(".message");
+      active=null;
+      await read(row.mail,row);
+      const v=currentView;
+      await new Promise(done=>v.frame.addEventListener("load",done,{once:true}));
+      await v.readerReady;
+      api=old;
+      const body=$("body");
+      if (active.body!==rawText || !body.hidden || body.firstChild) return false;
+      $("switchView").click();
+      const first=body.firstChild;
+      if (body.hidden || body.textContent!==rawText || !first) return false;
+      $("switchView").click();
+      if (!body.hidden || currentView!==v) return false;
+      $("switchView").click();
+      return !body.hidden && first===body.firstChild && body.textContent===rawText && reads===1;
+    }""", root)
+    print("Long plain-text alternative created once on demand, no additional read")
     run("clearMail()")
     assert run("!currentView && !layouts.size && !document.querySelector('#richArea style')")
     p.close()

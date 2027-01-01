@@ -39,8 +39,8 @@ func (m *mailbox) finishClick() {
 }
 
 // A rapid switch can leave a completed PEEK just as the next click starts.
-// Reuse at most one such small body, only on the primary connection whose
-// SELECT cannot change while direct is outstanding. Never publish a view,
+// Reuse at most one such small body on the primary connection. Callers
+// bind a helper's result to its original page. Never publish a view,
 // replace a more recent entry, or let old flags override the current list.
 func (m *mailbox) keepPrevious(job *clickJob) {
 	if job.task.err != nil || job.clipped || job.letter == nil || !m.cacheableFolder(m.cache.folder) {
@@ -160,6 +160,12 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 			if source.direct == job {
 				source.direct = nil
 			}
+			if source != m && m.cache.page.helperPeek != job.task.done {
+				// A refresh replaced the helper's page while we waited.
+				// Re-check the new cache and any PEEK already in flight.
+				job = nil
+				continue
+			}
 			if job.task.err == nil {
 				m.cache.rememberPlan(q.UID, job.plan)
 				b := m.retain(job.letter, job.clipped)
@@ -195,12 +201,13 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 				if conn == nil || conn.direct == nil {
 					continue
 				}
-				if conn.direct.uid == q.UID && time.Since(conn.direct.started) < keepFor {
+				current := conn == m || m.cache.page.helperPeek == conn.direct.task.done
+				if current && conn.direct.uid == q.UID && time.Since(conn.direct.started) < keepFor {
 					source, job = conn, conn.direct
 					break
 				}
 				if completed(conn.direct.task.done) {
-					if conn == m && conn.direct.uid != q.UID {
+					if current && conn.direct.uid != q.UID {
 						m.keepPrevious(conn.direct)
 					}
 					conn.finishClick()
@@ -209,10 +216,14 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 			if job == nil {
 				source = m
 				first = m.waitBefore(q.UID)
-				if first != nil {
-					if spare != nil && spare.direct == nil {
-						source, first = spare, nil
-					} else if spare != nil {
+				// A disjoint FETCH can pipeline on the main session but its
+				// literal may still be queued behind a slow prefetch. Prefer
+				// an already idle helper without starting or waiting for one.
+				warming := m.warmSource == m && m.pending != nil && !completed(m.pending.done)
+				if spare != nil && spare.direct == nil && (first != nil || warming) {
+					source, first = spare, nil
+				} else if first != nil {
+					if spare != nil {
 						second = spare.direct.task.done
 					} else if m.direct != nil || m.pending != nil || m.structuresPending() {
 						second = a.startSpare(m, c)
@@ -220,6 +231,9 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 				}
 				if first == nil {
 					job = source.startClick(q.UID, m.cache.sizes[q.UID], m.cache.plans[q.UID])
+					if source != m {
+						m.cache.page.helperPeek = job.task.done
+					}
 				}
 			}
 			if job != nil {

@@ -38,14 +38,19 @@ async function checkCanvas(p) {
       await p.waitForFunction(id=>active?.m.uid===id && currentView?.surface && !currentView.animation,uid);
       const sheet=p.locator(".letterPage");
       const png=await sheet.screenshot({scale:"css",animations:"disabled"});
-      const [left,right,bottom]=await p.evaluate(async data=>{
+      const bandY=uid===2 ? null : await sheet.evaluate(el=>{
+        const r=el.querySelector("em").getBoundingClientRect();
+        return Math.round((r.top+r.bottom)/2-el.getBoundingClientRect().top);
+      });
+      const [left,right,bottom,band]=await p.evaluate(async ([data,y])=>{
         const bitmap=await createImageBitmap(new Blob([Uint8Array.from(atob(data), c=>c.charCodeAt(0))],{type:"image/png"}));
         const {width:w,height:h}=bitmap;
         const ctx=new OffscreenCanvas(w,h).getContext("2d",{willReadFrequently:true});
         ctx.drawImage(bitmap,0,0);
         const rgb=(x,y)=>Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3));
-        return [rgb(4,55),rgb(w-5,55),rgb(4,h-5)];
-      },png.toString("base64"));
+        return [rgb(4,55),rgb(w-5,55),rgb(4,h-5),y===null ? null : [rgb(4,y),rgb(w-5,y)]];
+      },[png.toString("base64"),bandY]);
+      if (uid!==2) assert.deepEqual(band,[[48,38,65],[48,38,65]],scheme+" second row "+uid);
       const ink=[34,43,55];
       assert.deepEqual([left,right,bottom],[ink,ink,uid===2?ink:[255,255,255]],scheme+" sample "+uid);
     }

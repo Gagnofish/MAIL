@@ -110,7 +110,23 @@ def check(browser):
       cell.style.color="lime";
       window.oldImage=document.querySelector(".letterPage img").src;
     }""")
-    run("measure({icon:1})")
+    # The original sandbox still paints every cell. The translated view
+    # should use complete saved rules without another style read per cell.
+    run("""async ()=>{
+      window.repeatCells=0;
+      const finished=measure({icon:1});
+      const v=currentView;
+      v.frame.addEventListener("load",()=>{
+        const w=v.frame.contentWindow;
+        const original=w.getComputedStyle.bind(w);
+        w.getComputedStyle=(el,...args)=>{
+          if (el.localName==="td") repeatCells++;
+          return original(el,...args);
+        };
+      },{once:true});
+      await finished;
+    }""")
+    assert run("repeatCells") == 0
     assert run("layouts.size===1 && layouts.values().next().value===previousLayout")
     assert run("""() => {
       const cell=document.querySelector(".letterPage td");

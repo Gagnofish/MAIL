@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,9 +24,10 @@ type view struct {
 }
 
 type picture struct {
-	Key  string `json:"key"`
-	Type string `json:"type"`
-	Data []byte `json:"data"`
+	Key      string `json:"key"`
+	Type     string `json:"type"`
+	Data     []byte `json:"data"`
+	location string // Original MIME Content-Location, never a fetch target.
 }
 
 type source struct{ key, address string }
@@ -49,8 +51,14 @@ func pictureType(b []byte) string {
 	return ""
 }
 
+// Content-Location is a URI reference. Only Content-ID permits the
+// compatibility decoding below: %23 in a filename is not a fragment.
+func partLocation(s string) string {
+	return strings.Trim(strings.TrimSpace(s), "<>")
+}
+
 func partID(s string) string {
-	s = strings.Trim(strings.TrimSpace(s), "<>")
+	s = partLocation(s)
 	if unescaped, err := url.PathUnescape(s); err == nil {
 		s = unescaped
 	}
@@ -78,17 +86,48 @@ func webAddress(s string, base *url.URL) string {
 	return u.String()
 }
 
-// Content-Location in multipart/related and the HTML reference can use
-// different relative forms of one address. Only resolve against the
-// message's own base, never guess by filename or contact the origin.
+// Fragments select a view of the same image. Without a base we can still
+// match relative paths, but must never invent an origin or drop a query.
+func locationKey(raw, resolved string) string {
+	if resolved != "" {
+		addr, _, _ := strings.Cut(resolved, "#")
+		// webAddress has already validated and serialized the URL. Fold
+		// the origin only, preserving escaped delimiters and signed queries.
+		_, rest, _ := strings.Cut(addr, "://")
+		if i := strings.IndexAny(rest, "/?"); i >= 0 {
+			origin := addr[:len(addr)-len(rest)+i]
+			if lower := strings.ToLower(origin); lower != origin {
+				return lower + rest[i:]
+			}
+			return addr
+		}
+		return strings.ToLower(addr)
+	}
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" ||
+		strings.Contains(raw, "\\") || strings.Contains(u.Path, "//") || strings.HasSuffix(u.Path, "/") {
+		return ""
+	}
+	name := path.Clean(u.EscapedPath())
+	if u.RawQuery != "" || u.ForceQuery {
+		name += "?" + u.RawQuery
+	}
+	return name
+}
+
+// Keep legacy aliases resolved against an explicit message base. Without
+// one, only declared MIME locations may introduce additional path aliases.
 func (r *renderer) indexLocations() {
-	if r.base == nil || len(r.parts) == 0 {
+	if len(r.parts) == 0 {
 		return
 	}
 	r.locations = make(map[string]*picture)
 	for name, pic := range r.parts {
-		if addr := webAddress(name, r.base); addr != "" {
-			key := partID(addr)
+		if pic == nil || name == "" || len(name) > 8192 || (r.base == nil && name != pic.location) {
+			continue
+		}
+		if key := locationKey(name, webAddress(name, r.base)); key != "" {
 			if prior, ok := r.locations[key]; ok && prior != pic {
 				r.locations[key] = nil // Ambiguous aliases cannot substitute for an exact part.
 			} else {
@@ -120,31 +159,37 @@ func (r *renderer) image(raw string) string {
 	if len(raw) > 8192 {
 		return ""
 	}
-	cid := len(raw) >= 4 && strings.EqualFold(raw[:4], "cid:")
-	id := raw
-	if cid {
-		id = raw[4:]
-	}
-	if len(r.parts) > 0 {
-		if p := r.parts[partID(id)]; p != nil {
+	if len(raw) >= 4 && strings.EqualFold(raw[:4], "cid:") {
+		if p := r.parts[partID(raw[4:])]; p != nil {
 			return r.inline(p)
 		}
-	}
-	if cid {
 		return ""
+	}
+	if p := r.parts[raw]; p != nil {
+		return r.inline(p)
+	}
+	// Some senders omit the cid: prefix. Never apply the forgiving ID
+	// comparison to an actual location, even when it is all lowercase.
+	if len(r.parts) > 0 {
+		if id := partID(raw); id != raw {
+			if p := r.parts[id]; p != nil && p.location != id {
+				return r.inline(p)
+			}
+		}
 	}
 	remote := webAddress(raw, r.base)
+	if remote != "" && remote != raw {
+		if p := r.parts[remote]; p != nil {
+			return r.inline(p)
+		}
+	}
+	if len(r.locations) > 0 {
+		if p := r.locations[locationKey(raw, remote)]; p != nil {
+			return r.inline(p)
+		}
+	}
 	if remote == "" {
 		return ""
-	}
-	if len(r.parts) > 0 {
-		key := partID(remote)
-		if p := r.parts[key]; p != nil {
-			return r.inline(p)
-		}
-		if p := r.locations[key]; p != nil {
-			return r.inline(p)
-		}
 	}
 	if prior := r.known[remote]; prior != "" {
 		return prior
@@ -351,7 +396,7 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 	}
 }
 
-const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%;object-fit:contain}:where(img[data-mail-scale]){height:auto;aspect-ratio:var(--mail-ratio)}img[src*="#mailasset-"]:not([data-mail-scale]):not([srcset]:not([srcset=""])):not(picture img){display:none!important}</style>`
+const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%;object-fit:contain}:where(img[data-mail-scale]){height:auto;aspect-ratio:var(--mail-ratio)}img[src*="#mailasset-"]:is(:not([data-mail-scale]),[data-mail-failed]):not([data-mail-ready]){display:none!important}</style>`
 
 func renderMail(body, location string, parts map[string]*picture) *view {
 	if body == "" {

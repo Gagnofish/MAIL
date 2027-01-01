@@ -116,11 +116,12 @@ func (s *readSpare) busy() bool {
 }
 
 func (a *app) prefetchSource(m *mailbox, c credential, q request) *mailbox {
-	if !q.Background || !m.selected(q) || len(m.cache.sizes) < 4 || !m.cacheableFolder(q.Folder) ||
+	if !m.selected(q) || !m.cacheableFolder(q.Folder) ||
 		q.filtered() || q.Op == "hint" && (m.cache.sizes[q.UID] == 0 || len(q.UIDs) > 5) ||
 		q.Op == "ahead" && m.cache.page.offset != q.Offset {
 		return m
 	}
+	useHelper := q.Background && len(m.cache.sizes) >= 4
 	if spare := a.reads.ready(m); spare != nil {
 		if spare.direct != nil {
 			if !completed(spare.direct.task.done) {
@@ -128,9 +129,18 @@ func (a *app) prefetchSource(m *mailbox, c credential, q request) *mailbox {
 				// duplicate a foreground download on the primary.
 				return nil
 			}
+			if m.cache.page.helperPeek == spare.direct.task.done {
+				m.keepPrevious(spare.direct)
+			}
 			spare.finishClick()
 		}
-		return spare
+		if useHelper {
+			return spare
+		}
+		return m
+	}
+	if !useHelper {
+		return m
 	}
 	for uid, size := range m.cache.sizes {
 		if size > 0 && size <= 256<<10 && m.cache.find(uid) == nil {

@@ -120,6 +120,8 @@ func (m *mailbox) finishTail() {
 		}
 	}
 	m.cache.page = newPage(p.next, p.total, 0, rows)
+	// Completing the initial page keeps its original head and selection.
+	m.cache.page.helperPeek = p.helperPeek
 	m.cache.keepPage(m.cache.page)
 }
 

@@ -86,7 +86,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 		}
 		var consumed int64
 		if q.Op != "download" && err == nil && imageBytes < maxInlineImages {
-			id, loc := part.Header.Get("Content-ID"), part.Header.Get("Content-Location")
+			id, loc := part.Header.Get("Content-ID"), partLocation(part.Header.Get("Content-Location"))
 			ct := strings.ToLower(part.Header.Get("Content-Type"))
 			_, inBody := part.Header.(*mail.InlineHeader)
 			inBody = inBody || part.Header.Get("Content-Disposition") == ""
@@ -96,14 +96,15 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 				imageBytes += len(data)
 				typ := pictureType(data)
 				if readErr == nil && typ != "" && imageBytes <= maxInlineImages {
-					p := &picture{Type: typ, Data: data}
+					p := &picture{Type: typ, Data: data, location: loc}
 					if inBody {
 						inline = append(inline, p)
 					}
-					for _, name := range []string{id, loc} {
-						if name != "" {
-							parts[partID(name)] = p
-						}
+					if id != "" {
+						parts[partID(id)] = p
+					}
+					if loc != "" {
+						parts[loc] = p
 					}
 				}
 			}
@@ -137,7 +138,7 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			f := file{Name: filename(name), Part: i}
 			f.embedded = parts[partID(h.Get("Content-ID"))]
 			if f.embedded == nil {
-				f.embedded = parts[partID(h.Get("Content-Location"))]
+				f.embedded = parts[partLocation(h.Get("Content-Location"))]
 			}
 			if q.Op == "download" && q.Part == i {
 				return legacyDownload(f, part.Body)

@@ -15,6 +15,7 @@ func paperSamples() []string {
         <table class="column" width="720"><tr><td><table width="100%">
         <tr><td bgcolor="#222b37" style="color:white;padding:34px;height:240px">
         <strong>Order confirmation</strong></td></tr>
+        <tr bgcolor="#302641"><td style="color:white;height:72px"><em>Summary</em></td></tr>
         <tr><td style="color:#151515;padding:24px"><p>Help and contact</p></td></tr>
         </table></td></tr></table></td></tr></table></center>
         <center style="font-size:12px;color:black">Contact information</center>`

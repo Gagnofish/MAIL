@@ -33,6 +33,9 @@ type cachedLetter struct {
 	until    time.Time
 }
 type summaryPage struct {
+	// Identity only. A new list or invalidated page cannot adopt the
+	// previous helper's PEEK, even if the same UID and size reappear.
+	helperPeek    <-chan struct{}
 	partial       bool
 	until         time.Time
 	messages      []summary
@@ -308,6 +311,11 @@ func (m *mailbox) readyForBodies() bool {
 	}
 	if m.pending != nil && !completed(m.pending.done) {
 		return false
+	}
+	// A switch to a cache hit bypasses readClick's job cleanup. Retain
+	// the same bounded, unpublished PEEK before a hint can request it again.
+	if m.direct != nil {
+		m.keepPrevious(m.direct)
 	}
 	m.finishTransfers()
 	m.reconcileSeen()

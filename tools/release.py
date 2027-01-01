@@ -98,9 +98,9 @@ def main(tag):
     (out / "RELEASE.md").write_text(
         "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
         "**已有用户**　在 MAIL 右上角点“更新” → “检查更新” → “立即更新”。完成后关闭全部 MAIL 标签页，再点原收藏。无需退出账户。\n\n"
-        "- 改善居中深色邮件两侧和底部的白边，保留浅底页脚、链接和图片。\n"
-        "- 修复窄窗口缩放后两侧不对称、双栏变单栏，以及切换主题和网页翻译后部分排版错位。\n"
-        "- 在正式发布前增加 Windows Edge 深浅主题像素检查。测试只使用合成邮件。\n\n"
+        "- 主连接预读较慢时，优先用已有的空闲连接打开另一封信。减少快速切信后重复下载正文的情况。邮件仍只在会话内存中临时复用。\n"
+        "- 改善多段深色邮件和表格两侧的白边，保留浅色页脚。修复部分内嵌图片、背景图丢失以及高分辨率图片显示过大的问题。\n"
+        "- 图片到达时减少重复排版。已显示备用图时减少缺图误报，连接中断后可以重试。切换纯文本无需重新下载邮件。\n\n"
         "若 GitHub API 请求次数超限，可关闭所有 MAIL 标签页，双击下方对应的新版 EXE，再点原收藏。\n\n"
         f"[操作截图和说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#整理邮件) · [正文显示回归测试](https://github.com/Gagnofish/MAIL/blob/{tag}/BUILD.md#正文显示回归测试)\n\n"
         f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"
