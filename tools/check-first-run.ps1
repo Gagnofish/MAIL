@@ -62,11 +62,11 @@ Test-MailLaunch $false
 Write-Output 'Verified standalone setup, Unicode clipboard, registration, embedded files and repeat launch.'
 
 # Test the same installed extension against an isolated sample mailbox.
-if ($env:GITHUB_REF -eq 'refs/heads/main') {
+function Test-MailReader {
     $mock = Join-Path $base 'ReaderTest.exe'
     go test -c -tags reader_smoke -o $mock .
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the reader fixture' }
-    & $mock -test.v -test.run '^Test(ImageTunnel|SyntheticImageIP|PictureQueueOnlyIncludesArtwork)'
+    & $mock '-test.v' '-test.run' '^Test(ImageTunnel|SyntheticImageIP|PictureQueueOnlyIncludesArtwork)'
     if ($LASTEXITCODE -ne 0) { throw 'Image routing test failed' }
     $testHost = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
     $testHost.path = $mock
@@ -77,3 +77,4 @@ if ($env:GITHUB_REF -eq 'refs/heads/main') {
     node (Join-Path $base 'check-reader.cjs')
     if ($LASTEXITCODE -ne 0) { throw 'Edge reader test failed' }
 }
+Test-MailReader

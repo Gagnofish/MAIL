@@ -22,7 +22,9 @@ const runtime = {id,getURL:s=>"chrome-extension://"+id+"/"+s,
     hosts.push(host);
     return host;
   }};
-const ctx=vm.createContext({chrome:{tabs,runtime,action:{onClicked:event()}},setTimeout,clearTimeout});
+const markers=new Set();
+const caches={keys:async()=>[...markers], delete:async name=>markers.delete(name)};
+const ctx=vm.createContext({caches,chrome:{tabs,runtime,action:{onClicked:event()}},setTimeout,clearTimeout});
 vm.runInContext(fs.readFileSync(path.join(__dirname,"../edge/open.js"),"utf8"),ctx);
 function ask(tabId,from=url) {
   let reply;
@@ -60,5 +62,18 @@ function ask(tabId,from=url) {
   const d=ask(3);
   hosts[3].onMessage.fire({event:"signin"});
   assert.ok(hosts[3].closed && d().event==="signin");
+  markers.add("mail-reader-resume-"+(Date.now()-60000));
+  await vm.runInContext("resumeBookmark()",ctx);
+  assert.equal(opened.length,1);
+  assert.equal(markers.size,0);
+  markers.add("mail-reader-resume-"+Date.now());
+  await vm.runInContext("resumeBookmark()",ctx);
+  await vm.runInContext("resumeBookmark()",ctx);
+  assert.deepEqual(opened,[url+"#favorite",url]);
+  markers.add("mail-reader-resume-"+Date.now());
+  runtime.getContexts=async()=>[{tabId:3}];
+  await vm.runInContext("resumeBookmark()",ctx);
+  assert.equal(opened.length,2);
+  assert.equal(markers.size,0);
   console.log("Bookmark, sign-in, address check, independent tabs and update handoff passed");
 })().catch(e=>{console.error(e);process.exitCode=1;});
