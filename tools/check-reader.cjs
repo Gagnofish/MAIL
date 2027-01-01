@@ -27,8 +27,16 @@ fs.writeFileSync(join(probe,"test.js"), `
   watch.observe(document.body,{childList:true,subtree:true});
 `);
 
-(async()=>{
-  const context = await chromium.launchPersistentContext(join(base,"profile"),{
+async function check(legacy) {
+  const file = join(extension,"open.js");
+  const manifest = join(extension,"manifest.json");
+  const workerCode = fs.readFileSync(file);
+  const installed = fs.readFileSync(manifest);
+  if (legacy) {
+    fs.writeFileSync(file,'chrome.runtime.onInstalled.addListener(()=>{});');
+    fs.writeFileSync(manifest,JSON.stringify({...JSON.parse(installed),version:"1.10.0"}));
+  }
+  const context = await chromium.launchPersistentContext(join(base,legacy?"old-profile":"profile"),{
     channel:"msedge", headless:true, ignoreDefaultArgs:["--disable-extensions"],
     args:["--disable-extensions-except="+extension+","+probe,"--load-extension="+extension+","+probe]
   });
@@ -37,9 +45,21 @@ fs.writeFileSync(join(probe,"test.js"), `
     context.setDefaultTimeout(15000);
     const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
     assert.equal(worker.url(), new URL("open.js",bookmark).href);
+    if (legacy) {
+      assert.equal(await worker.evaluate(()=>chrome.runtime.getManifest().version),"1.10.0");
+      fs.writeFileSync(file,workerCode);
+      fs.writeFileSync(manifest,installed);
+    }
     const p = await context.newPage();
     p.on("pageerror",err=>console.log("Page error",err.name));
     await p.goto(bookmark,{waitUntil:"commit"});
+    if (legacy) {
+      await new Promise(done=>setTimeout(done,2400));
+      console.log("With legacy background",context.pages().map(t=>t.url().split("#")[0]),"workers",context.serviceWorkers().length);
+      for (const w of context.serviceWorkers()) {
+        console.log("Active version",await w.evaluate(()=>chrome.runtime.getManifest().version));
+      }
+    }
     await p.locator(".message").first().waitFor();
     if (p.url().startsWith("chrome-extension:")) {
       console.log("Reader fallback",await p.locator("#toast").textContent());
@@ -59,4 +79,5 @@ fs.writeFileSync(join(probe,"test.js"), `
   } finally {
     await context.close();
   }
-})().catch(err=>{console.error(err);process.exitCode=1;});
+}
+check(false).then(()=>check(true)).catch(err=>{console.error(err);process.exitCode=1;});

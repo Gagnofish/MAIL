@@ -54,7 +54,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   const timeout = setTimeout(()=>{
     if (!opened && readers.get(tabId)===host) {
       closeReader(tabId);
-      reply({event:"unavailable"});
+      reply({event:"unavailable",reason:"timeout"});
     }
   },8000);
   host.onMessage.addListener(result=>{
@@ -63,7 +63,8 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     if (!opened) {
       opened = result.event==="open" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/mail#[a-zA-Z0-9_-]{24,80}$/.test(result.url);
       if (!opened) closeReader(tabId);
-      reply(opened ? result : {event:result.event==="signin"?"signin":"unavailable"});
+      reply(opened ? result : {event:result.event==="signin"?"signin":"unavailable",
+        reason:result.event==="unavailable"?"listen":"native"});
     } else if (result.event==="updated") {
       pending=true;
     } else if (result.event==="login") {

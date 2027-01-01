@@ -277,16 +277,45 @@ async function startupState() {
   }
   throw new Error("offline");
 }
+// Edge may load the new page from disk before replacing a pre-reader
+// background worker. That worker cannot own any web tabs yet. Only restart
+// this single, unopened bookmark, never another MAIL page or a draft.
+async function refreshLegacyWorker() {
+  const runtime=chrome.runtime;
+  const [major,minor,patch]=runtime.getManifest().version.split(".").map(Number);
+  if (major!==1 || minor>10 || (minor===10 && patch>=1) || !runtime.getContexts) return false;
+  const tab=await chrome.tabs.getCurrent();
+  const pages=await runtime.getContexts({contextTypes:["TAB"]});
+  if (!tab || pages.length!==1 || pages[0].tabId!==tab.id ||
+      $("write").open || sending || !$("inbox").hidden) return false;
+  // A damaged or read-only installation must never loop on reload.
+  if (Number(localStorage.getItem("lastReaderRepair")) > Date.now()-60000) return false;
+  localStorage.setItem("lastReaderRepair",String(Date.now()));
+  runtime.reload();
+  return true;
+}
+
 async function enterMail() {
   if (extension && !privatePage) {
-    try {
-      const r=await chrome.runtime.sendMessage({op:"openWeb"});
-      if (r?.event==="open" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/mail#[a-zA-Z0-9_-]{24,80}$/.test(r.url)) {
-        location.replace(r.url);
-        return;
+    let failure="worker";
+    for (const pause of [0,350,1000]) {
+      if (pause) await new Promise(resolve=>setTimeout(resolve,pause));
+      try {
+        const r=await chrome.runtime.sendMessage({op:"openWeb"});
+        if (r?.event==="open" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/mail#[a-zA-Z0-9_-]{24,80}$/.test(r.url)) {
+          location.replace(r.url);
+          return;
+        }
+        if (r?.event==="signin") {email="";showForm();return;}
+        if (r) {
+          failure=r.reason || "native";
+          if (failure==="timeout" || failure==="listen") break;
+        }
+      } catch { /* Retry only the startup handshake, never mailbox operations. */ }
+      if (!pause && failure==="worker") {
+        try { if (await refreshLegacyWorker()) return; } catch { /* preserve private access */ }
       }
-      if (r?.event==="signin") {email="";showForm();return;}
-    } catch { /* A previous worker or blocked local listener can use the private pipe. */ }
+    }
     if (!email) {
       const state=await startupState();
       if (state.error) return offline(describe(state.error));
@@ -294,7 +323,10 @@ async function enterMail() {
     }
     if (!email) return showForm();
     showMail();
-    toast("已用扩展模式打开，本次无法使用网页翻译。");
+    if (failure==="worker") reloadWhenIdle();
+    toast(failure==="worker" ? "Edge 未响应网页启动请求。请关闭所有 MAIL 标签页，在 edge://extensions 重新加载 MAIL 后再点原收藏。" :
+      failure==="listen" ? "Windows 无法打开 127.0.0.1 上的阅读页。请检查本机回环连接权限。" :
+      "本机阅读页启动失败。按 Ctrl+R 重试网页模式，本次仍可收发邮件。",10000);
     setTimeout(backgroundUpdate,1500);
     return;
   }
