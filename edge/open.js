@@ -5,10 +5,21 @@ function openMail(firstRun) {
   return chrome.tabs.create({url:firstRun ? url+"#favorite" : url});
 }
 
-// Open once when the user installs the extension. A browser restart or
-// update must not automatically open a mailbox tab in the background.
+// Only a user opening a bookmark with the old worker can request this
+// handoff. An ordinary update or browser restart must not open the inbox.
+async function resumeBookmark() {
+  const prefix="mail-reader-resume-";
+  const markers=(await caches.keys()).filter(name=>name.startsWith(prefix));
+  let resume=false;
+  for (const name of markers) {
+    const age=Date.now()-Number(name.slice(prefix.length));
+    if (await caches.delete(name) && age>=0 && age<15000) resume=true;
+  }
+  if (resume && !(await chrome.runtime.getContexts({contextTypes:["TAB"]})).length) await openMail(false);
+}
 chrome.runtime.onInstalled.addListener(details => {
   if (details.reason === "install") openMail(true);
+  else if (details.reason==="update") resumeBookmark().catch(()=>{});
 });
 chrome.action.onClicked.addListener(() => openMail(false));
 

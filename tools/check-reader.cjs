@@ -50,15 +50,14 @@ async function check(legacy) {
       fs.writeFileSync(file,workerCode);
       fs.writeFileSync(manifest,installed);
     }
-    const p = await context.newPage();
+    const initial = await context.newPage();
+    const restored = legacy ? context.waitForEvent("page") : null;
+    await initial.goto(bookmark,{waitUntil:"commit"});
+    const p = legacy ? await restored : initial;
     p.on("pageerror",err=>console.log("Page error",err.name));
-    await p.goto(bookmark,{waitUntil:"commit"});
     if (legacy) {
-      await new Promise(done=>setTimeout(done,2400));
-      console.log("With legacy background",context.pages().map(t=>t.url().split("#")[0]),"workers",context.serviceWorkers().length);
-      for (const w of context.serviceWorkers()) {
-        console.log("Active version",await w.evaluate(()=>chrome.runtime.getManifest().version));
-      }
+      assert.ok(initial.isClosed());
+      console.log("Recovered bookmark from version 1.10.0 worker");
     }
     await p.locator(".message").first().waitFor();
     if (p.url().startsWith("chrome-extension:")) {

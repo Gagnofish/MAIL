@@ -291,6 +291,9 @@ async function refreshLegacyWorker() {
   // A damaged or read-only installation must never loop on reload.
   if (Number(localStorage.getItem("lastReaderRepair")) > Date.now()-60000) return false;
   localStorage.setItem("lastReaderRepair",String(Date.now()));
+  // Reloading an unpacked extension closes its tabs. Leave only a
+  // short-lived timestamp (no account data, session key or reader URL).
+  await caches.open("mail-reader-resume-"+Date.now());
   runtime.reload();
   return true;
 }
