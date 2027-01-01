@@ -1,5 +1,6 @@
 """Exercise rich body rendering with generated messages and no live account."""
 from base64 import b64encode
+from functools import cache
 from pathlib import Path
 from shutil import which
 from statistics import median
@@ -10,8 +11,22 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
 
 
-ROOT = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[1]
+ROOT = REPO / "cmd" / "mail"
 ORIGIN = "http://127.0.0.1:8123"
+
+
+@cache
+def source_prefix(ref):
+    # Releases through 1.15 kept the Go package at the repository root.
+    files = check_output(["git", "ls-tree", "--name-only", ref, "cmd/mail/edge/manifest.json"], cwd=REPO)
+    return "cmd/mail/" if files else ""
+
+
+def source_file(ref, name):
+    if not ref:
+        return (ROOT / name).read_bytes()
+    return check_output(["git", "show", f"{ref}:{source_prefix(ref)}{name}"], cwd=REPO)
 
 
 def page(browser, ref=None):
@@ -35,7 +50,7 @@ def page(browser, ref=None):
                 name = "index.html"
             if name in ("index.html", "app.js", "style.css", "icon.svg"):
                 if ref:
-                    data = check_output(["git", "show", ref+":edge/"+name], cwd=ROOT)
+                    data = source_file(ref, "edge/" + name)
                     return route.fulfill(body=data, content_type={"js": "text/javascript", "css": "text/css",
                         "svg": "image/svg+xml", "html": "text/html"}[name.split(".")[-1]])
                 return route.fulfill(path=ROOT/"edge"/name)

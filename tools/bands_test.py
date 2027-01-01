@@ -56,7 +56,7 @@ def open_mail(p, content, isolated):
         return
     # Force the existing oversized-message fallback without visible filler.
     html = (f'<!doctype html><html style="background:white"><head>{STYLE}</head><body>{content}'
-            '<div style="display:none">' + '<span></span>'*2001 + '</div></body></html>')
+            '<div style="display:none">' + '<span></span>'*6001 + '</div></body></html>')
     p.evaluate("""async html=>{
       resetView();
       showRich({html}, active.key);

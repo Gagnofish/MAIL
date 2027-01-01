@@ -1,0 +1,162 @@
+//go:build measure
+
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Paired with tools/startup_test.py. The real native protocol, loopback
+// session and client speak to a synthetic IMAP connection only.
+func TestTimingTab(t *testing.T) {
+	if os.Getenv("MAIL_TIMING") != "1" {
+		t.Skip("run via tools/startup_test.py")
+	}
+	a := &app{vault: &testVault{c: credential{testAddress, dummy, 1}}, connect: timingConnect}
+	native(a, os.Stdin, os.Stdout)
+}
+
+func timingConnect(ctx context.Context, _ credential) (inbox, error) {
+	const delay = 120 * time.Millisecond
+	rate := time.Duration(4 << 20)
+	complex := os.Getenv("MAIL_MIME") == "1"
+	if complex {
+		rate = 768 << 10
+	}
+	select {
+	case <-time.After(2 * delay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	client, srv := net.Pipe()
+	srv.SetDeadline(time.Now().Add(25 * time.Second))
+	type response struct {
+		at   time.Time
+		data string
+	}
+	queue := make(chan response, 32)
+	go func() {
+		defer srv.Close()
+		fmt.Fprint(srv, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
+		for r := range queue {
+			time.Sleep(time.Until(r.at))
+			time.Sleep(time.Duration(len(r.data)) * time.Second / rate)
+			if _, err := io.WriteString(srv, r.data); err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		defer close(queue)
+		reader := bufio.NewReader(srv)
+		seen := map[int]string{}
+		slow, _ := strconv.Atoi(os.Getenv("MAIL_SLOW_UID"))
+		// A stress case for a bandwidth-limited inbox. The older rows
+		// have detailed MIME trees. No attachment bodies are transferred.
+		var tree strings.Builder
+		if complex {
+			tree.WriteString(`(("TEXT" "PLAIN" NIL NIL NIL "7BIT" 100 2 NIL NIL NIL NIL)`)
+			for i := range 24 {
+				name := fmt.Sprintf("%s-%02d.pdf", strings.Repeat("example-", 18), i)
+				fmt.Fprintf(&tree, `("APPLICATION" "PDF" ("NAME" %q) NIL NIL "BASE64" 524288 NIL ("ATTACHMENT" ("FILENAME" %q)) NIL NIL)`, name, name)
+			}
+			tree.WriteString(` "MIXED" NIL NIL NIL NIL)`)
+		}
+		raw := "From: Sender <sender@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nMessage " + strings.Repeat("abcde\r\n", 8192)
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			deadline := time.Now().Add(delay)
+			tag, cmd, _ := strings.Cut(strings.TrimSpace(line), " ")
+			var out strings.Builder
+			switch {
+			case strings.HasPrefix(cmd, "LOGIN "):
+				if os.Getenv("MAIL_CAPS") == "inline" {
+					queue <- response{deadline, tag + " OK [CAPABILITY IMAP4rev1 MOVE] welcome\r\n"}
+					continue
+				}
+			case cmd == "CAPABILITY":
+				fmt.Fprint(&out, "* CAPABILITY IMAP4rev1 MOVE\r\n")
+			case cmd == "NOOP":
+				// Same 120 ms round trip, no change to EXISTS.
+			case strings.HasPrefix(cmd, "LIST "):
+				if os.Getenv("MAIL_SLOW_LIST") == "1" {
+					deadline = deadline.Add(350 * time.Millisecond)
+				}
+				fmt.Fprint(&out, "* LIST () \"/\" INBOX\r\n* LIST (\\Trash) \"/\" Trash\r\n* LIST (\\Archive) \"/\" Archive\r\n")
+			case strings.HasPrefix(cmd, "UID SEARCH "):
+				fmt.Fprint(&out, "* SEARCH 62 63 64 65\r\n")
+			case strings.HasPrefix(cmd, "SELECT "), strings.HasPrefix(cmd, "EXAMINE "):
+				fmt.Fprint(&out, "* 65 EXISTS\r\n* FLAGS (\\Seen \\Flagged)\r\n* OK [UIDVALIDITY 42] valid\r\n* OK [UIDNEXT 66] next\r\n")
+			case strings.HasPrefix(cmd, "FETCH "), strings.HasPrefix(cmd, "UID FETCH "):
+				for _, set := range strings.Split(strings.Fields(strings.TrimPrefix(cmd, "UID "))[1], ",") {
+					lo, hi, both := strings.Cut(set, ":")
+					first, _ := strconv.Atoi(lo)
+					last := first
+					if both {
+						last, _ = strconv.Atoi(hi)
+					}
+					if first < 1 || last > 65 || last < first {
+						return
+					}
+					for i := first; i <= last; i++ {
+						body := raw
+						if i == slow {
+							// Keep this one larger than the prefetch limit. Only
+							// the explicit click should cause a slow download.
+							body += strings.Repeat("a", 230<<10)
+							if strings.Contains(cmd, "BODY.PEEK[]") {
+								deadline = deadline.Add(800 * time.Millisecond)
+							}
+						}
+						fmt.Fprintf(&out, "* %d FETCH (UID %d FLAGS (%s)", i, i, seen[i])
+						files := complex && i >= 36 && i <= 55 && i != 47
+						if strings.Contains(cmd, "RFC822.SIZE") {
+							size := len(body)
+							if files {
+								size = 13 << 20
+							}
+							fmt.Fprintf(&out, " RFC822.SIZE %d", size)
+						}
+						if strings.Contains(cmd, "ENVELOPE") {
+							fmt.Fprintf(&out, ` ENVELOPE (NIL "Subject %d" (("Sender" NIL "sender" "example.org")) NIL NIL NIL NIL NIL NIL NIL)`, i)
+						}
+						if files && strings.Contains(cmd, "BODYSTRUCTURE") {
+							fmt.Fprint(&out, " BODYSTRUCTURE ", tree.String())
+						} else if strings.Contains(cmd, "BODYSTRUCTURE") {
+							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(body))
+						}
+						if strings.Contains(cmd, "BODY.PEEK[]") {
+							if files {
+								fmt.Fprintln(os.Stderr, "unexpected attachment fetch")
+								return
+							}
+							fmt.Fprintf(&out, " BODY[]<0> {%d}\r\n%s", len(body), body)
+						}
+						fmt.Fprint(&out, ")\r\n")
+					}
+				}
+			case strings.HasPrefix(cmd, "UID STORE "):
+				id, _ := strconv.Atoi(strings.Fields(cmd)[2])
+				seen[id] = "\\Seen"
+			default:
+				fmt.Fprintln(os.Stderr, "unexpected", cmd)
+				return
+			}
+			fmt.Fprintf(&out, "%s OK done\r\n", tag)
+			queue <- response{deadline, out.String()}
+		}
+	}()
+	return login(client, "local", dummy)
+}

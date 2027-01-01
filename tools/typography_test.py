@@ -1,12 +1,11 @@
 """Compare synthetic message typography in the sandbox and the local reader."""
 from re import search
 from shutil import which
-from subprocess import check_output
 from sys import argv
 
 from playwright.sync_api import sync_playwright
 
-from layout_test import ROOT, page
+from layout_test import page, source_file
 
 
 def examples():
@@ -29,8 +28,7 @@ def examples():
 
 
 def check(browser, ref=None):
-    source = (check_output(["git", "show", ref+":render.go"], cwd=ROOT, text=True)
-              if ref else (ROOT/"render.go").read_text())
+    source = source_file(ref, "render.go").decode()
     policy = search(r"const framePolicy = `([^`]+)`", source)[1]
     p, errors = page(browser, ref)
     p.set_viewport_size({"width": 1450, "height": 820})

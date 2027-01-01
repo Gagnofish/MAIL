@@ -43,7 +43,7 @@ function Test-MailLaunch([bool]$first) {
         if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir 'MAIL.exe')).Hash) {
             throw 'Unexpected executable content'
         }
-        foreach ($source in Get-ChildItem -Path 'edge' -File) {
+        foreach ($source in Get-ChildItem -Path 'cmd/mail/edge' -File) {
             $file = Join-Path $extension $source.Name
             if ((Get-FileHash -LiteralPath $file).Hash -ne (Get-FileHash -LiteralPath $source.FullName).Hash) {
                 throw "Different embedded file $($source.Name)"
@@ -64,7 +64,7 @@ Write-Output 'Verified standalone setup, Unicode clipboard, registration, embedd
 # Test the same installed extension against an isolated sample mailbox.
 function Test-MailReader {
     $mock = Join-Path $base 'ReaderTest.exe'
-    go test -c -tags reader_smoke -o $mock .
+    go test -c -tags reader_smoke -o $mock ./cmd/mail
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the reader fixture' }
     & $mock '-test.v' '-test.run' '^Test(ImageTunnel|SyntheticImageIP|PictureQueueOnlyIncludesArtwork)'
     if ($LASTEXITCODE -ne 0) { throw 'Image routing test failed' }

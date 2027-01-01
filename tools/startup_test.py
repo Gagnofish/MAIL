@@ -1,4 +1,4 @@
-"""Measure new tabs on a loopback-only IMAP fixture. See PERFORMANCE.md."""
+"""Measure new tabs on a loopback-only IMAP fixture. See docs/PERFORMANCE.md."""
 import json
 import os
 import struct
@@ -54,6 +54,8 @@ def trial(browser, binary, caps):
         assert p.locator('.message').last.get_attribute('data-uid')=='36'
         # Version 1.11 displays all 30 in one DOM change.
         full = first + max(0, p.evaluate("window.fullPageAt")-first_stamp)/1000
+        if os.getenv("MAIL_MIME") == "1":
+            wait("document.querySelectorAll('.message .paperclip').length===19")
         p.wait_for_timeout(3500)
         later = read(47)
         assert p.locator('.message.unread').count()==28
@@ -74,8 +76,8 @@ if __name__ == "__main__":
         print("ms: first, all, first open, later open")
         for caps in ("separate", "inline"):
             results = {b: [] for b in sys.argv[1:]}
-            for _ in range(int(os.getenv("TRIALS", "5"))):
-                for binary, rows in results.items():
+            for i in range(int(os.getenv("TRIALS", "5"))):
+                for binary, rows in list(results.items())[::1 if i % 2 == 0 else -1]:
                     rows.append(trial(browser, binary, caps))
                     print(caps, binary, rows[-1], flush=True)
             for binary, rows in results.items():

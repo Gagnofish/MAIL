@@ -58,6 +58,29 @@ async function checkCanvas(p) {
   console.log("Edge pixel checks passed for light and dark canvas, tables and footer contrast.");
 }
 
+async function checkReading(p) {
+  await p.locator(".message").first().locator(".openRow").focus();
+  await p.keyboard.press("Shift+ArrowDown");
+  assert.deepEqual(await p.locator(".pickRow:checked").evaluateAll(boxes=>
+    boxes.map(b=>b.closest(".message").dataset.uid)),["1","2"]);
+  await p.keyboard.press("Escape");
+  assert.equal(await p.locator(".pickRow:checked").count(),0);
+  const [image]=await Promise.all([
+    p.waitForResponse(r=>r.url().endsWith("/api") && r.headers()["content-type"]==="image/png"),
+    p.locator(".message").last().locator(".openRow").click()
+  ]);
+  assert.equal(image.request().method(),"POST");
+  assert.match(image.headers()["cache-control"],/no-store/);
+  await p.waitForFunction(()=>{
+    const img=currentView?.surface?.querySelector("img");
+    return img?.naturalWidth===320 && img.naturalHeight===200 && img.offsetWidth>0;
+  });
+  const bounds=await p.locator(".letterPage img").boundingBox();
+  assert.ok(Math.abs(bounds.width/bounds.height-1.6)<0.02);
+  assert.equal(await p.locator("#pictureStatus").isVisible(),false);
+  console.log("Keyboard range selection and authenticated inline image transfer passed.");
+}
+
 async function check(legacy) {
   const file = join(extension,"open.js");
   const manifest = join(extension,"manifest.json");
@@ -117,7 +140,10 @@ async function check(legacy) {
     assert.deepEqual(images,[true]);
     assert.equal(await p.locator("#pictureStatus").isVisible(),false);
     console.log("Isolated image recovery, proportional layout and tracking pixel test passed.");
-    if (!legacy) await checkCanvas(p);
+    if (!legacy) {
+      await checkCanvas(p);
+      await checkReading(p);
+    }
     await p.reload();
     await p.locator(".message").first().waitFor();
     await p.close();

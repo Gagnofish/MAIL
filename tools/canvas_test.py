@@ -158,7 +158,7 @@ def check_rendered(browser, ref=None):
             p.evaluate("""async ([view,isolated])=>{
               resetView();
               if (isolated) {
-                view.html=view.html.replace('</body>', '<div hidden>'+'<span></span>'.repeat(2001)+'</div></body>');
+                view.html=view.html.replace('</body>', '<div hidden>'+'<span></span>'.repeat(6001)+'</div></body>');
               }
               showRich(view,active.key);
               const v=currentView;

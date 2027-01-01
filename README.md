@@ -1,172 +1,68 @@
 # MAIL
 
-在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
+Open your iCloud inbox from a Microsoft Edge favorite on Windows 10 or 11. MAIL is an independent email client with an English interface, a Simplified Chinese option, and light and dark themes that follow Windows.
 
-**正式版 1.15.0**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.15.0/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.15.0/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.15.0/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.0) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/SHA256SUMS.txt)
 
-![MAIL 浅色模式，从左到右依次为邮箱列表、收件箱和带有雪山与帆船插画的邮件正文](docs/screenshots/inbox.png)
+![MAIL showing mailboxes, the inbox, and an illustrated newsletter in the reading pane](docs/screenshots/inbox.png)
 
-界面跟随 Windows 切换浅色和深色主题。左侧切换邮箱，中间选信，右侧阅读。蓝点表示未读，橙色旗标表示已标记，回形针表示有附件，弯箭头表示已回复或已转发。点开即同步已读，正文尽量保留原来的图片、背景和排版。
+[Dark mode](docs/screenshots/inbox-dark.png) · [Search](docs/screenshots/search.png) · [Message actions](docs/screenshots/menu.png) · [Multiple selection](docs/screenshots/batch.png) · [Reply with an attachment](docs/screenshots/reply.png)
 
-[查看深色模式](docs/screenshots/inbox-dark.png) · [工具栏和菜单](#整理邮件) · [回复与附件](#回复与附件) · [首次登录](#登录)
+*The screenshots use a fictional account and sample messages.*
 
-*界面截图使用虚构账号和示例邮件。*
+## Get started
 
-## 安装
+Download **one EXE** for your PC. Most PCs use `MAIL.exe`. Use `MAIL-arm64.exe` on Windows on Arm. The downloads are unsigned. Get them from [this repository’s releases](https://github.com/Gagnofish/MAIL/releases) and verify the checksum before running them.
 
-**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.15.0/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.15.0/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。已使用 1.6 或更高版本的收藏夹入口，可直接在 MAIL 内[更新](#更新)。
+1. **Run the download once.** Setup installs MAIL for your Windows user, copies the extension folder path to your clipboard, replacing its contents, and opens `edge://extensions`.
+2. **Enable Developer mode** and click **Load unpacked**. Press **Ctrl+V** in the **Folder** box and click **Select Folder**. If you need the path, use `%LOCALAPPDATA%\MAIL-iCloud\extension`.
+3. **Save the MAIL extension page as a favorite** with **Ctrl+D** before signing in. The permanent address is `chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html`. A temporary address beginning with `127.0.0.1` only works in the current session.
+4. **Sign in** with your iCloud Mail address and an Apple app-specific password. To generate one, enable two-factor authentication and open **Sign-In and Security → App-Specific Passwords** at [account.apple.com](https://account.apple.com/). Never enter your main Apple Account password in MAIL.
 
-1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
-2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
-3. 首次安装后，在扩展登录页或收藏提示页按 **Ctrl+D** 保存到收藏夹。以后在同一个 Edge 配置文件中点该收藏即可。若页面没有自动打开，可手动收藏下方列出的固定扩展地址。请勿收藏带端口的临时地址。
+[View the sign-in screen](docs/screenshots/signin.png)
 
-完成后可删除下载的 EXE。请保留 `%LOCALAPPDATA%\MAIL-iCloud` 文件夹、扩展和开发人员模式。无需管理员权限或开机自启。MAIL 不修改 Edge 的安全策略或收藏夹。
+From now on, click the favorite to open MAIL, even after a restart. Edge starts the local program on demand. You can delete the downloaded EXE. Keep the installed `%LOCALAPPDATA%\MAIL-iCloud` folder, extension and Developer mode enabled. Edge may remind you about extensions from other sources.
 
-**如果未能粘贴目录**，打开 `edge://extensions/`，点击“加载解压缩的扩展”，在地址栏输入 `%LOCALAPPDATA%\MAIL-iCloud\extension`，按回车后点“选择文件夹”。重新运行已配置的程序会保留剪贴板，换到新的 Edge 配置文件时也可以使用这个路径。
+**Language** · Choose the language button on the sign-in page or in the inbox to switch between English and Simplified Chinese. The same download includes both. The choice applies to the interface and leaves message content intact.
 
-MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。程序未经商业代码签名，请从本项目的 [Releases](https://github.com/Gagnofish/MAIL/releases) 下载并核对文件。ZIP 文件供自动更新和源码查阅。自行编译请看[构建说明](BUILD.md)。
+## Work with mail
 
-## 登录
-
-首次使用时，输入 iCloud 主要邮件地址，点击“登录”。在弹出的窗口中核对邮箱，粘贴 Apple 生成的 App 专用密码，保留连字符。支持已开通 iCloud 邮件的 @icloud.com、@me.com 和 @mac.com 地址。
-
-![网页内的 App 专用密码窗口，可核对邮箱并前往 Apple 生成专用密码](docs/screenshots/signin.png)
-
-**请勿输入 Apple 账户主密码。** 还没有专用密码时，先开启双重认证，再访问 [Apple 账户](https://account.apple.com/)，在“登录和安全”中打开“App 专用密码”，给 MAIL 单独生成一个。
-
-日常使用时直接关掉标签页即可。下次打开 MAIL，同一 Windows 用户可以沿用已保存的凭据。主动退出、删除凭据或专用密码失效时需要重新验证。修改或重置 Apple 账户密码会撤销已有的 App 专用密码。MAIL 的登录状态与 iCloud.com 网站相互独立。
-
-有些 iCloud 账户需要使用完整邮箱地址登录。验证成功后，收藏夹版会记住该账户应先尝试哪种格式，避免下次先失败再重试。需要完整地址时，安装目录会多一个 `imap-full` 文件，只存 Windows 凭据的 8 字节时间戳，不含邮箱地址、专用密码或邮件。退出账户时清除。
-
-## 更新
-
-**使用 1.6 或更新的收藏夹版**，正常打开 MAIL 即可自动检查。想立即升级，可以点右上角“更新” → “检查更新” → “立即更新”。更新完成后，正常关闭所有 MAIL 标签页，再点原收藏即可。保留已有登录，无需重装扩展。请继续使用原收藏，临时的 127.0.0.1 地址会随标签页关闭失效。
-
-**如果 GitHub 提示 API 请求次数超限**，可以等额度恢复再检查，或关闭所有 MAIL 标签页，双击本页上方适合电脑的新版 EXE，再点原收藏。无需退出账户或授权 GitHub。
-
-**从 1.5 升级**，直接关闭所有 MAIL 标签页，不要点“退出”。双击本页上方对应的 EXE，在 `edge://extensions` 找到 MAIL，点一次“重新加载”。原收藏和 Windows 凭据仍然有效。
-
-![MAIL 软件更新窗口，显示当前版本、自动更新开关、上次检查时间和检查更新按钮](docs/screenshots/updates.png)
-
-- 在收件箱右上角点“更新”，或在登录页点“检查更新”。[查看深色界面](docs/screenshots/updates-dark.png)
-- 收藏夹版默认开启自动更新。使用 MAIL 时，每天在后台检查一次 GitHub 正式版，有新版就一起下载、校验并安装本机程序和扩展。不会自动关闭窗口。正常关掉全部 MAIL 标签页后，再点原收藏即可使用新版。
-- 关闭自动更新后，点“检查更新”只会查询版本。发现新版后，再点“立即更新”可一次安装两个部分。便携模式和旧版手动注册只支持查版本，要启用自动安装，请按上方步骤设置收藏夹。
-- 更新只访问本仓库的 GitHub Releases 和 GitHub 下载服务。GitHub 会收到正常下载请求，包括 IP 地址。MAIL 不发送邮箱、密码、邮件内容或浏览器 Cookie。更新设置与检查时间保存在安装目录的 `updates.json`，更新不会修改 Windows 凭据。
-- 更新程序检查发布来源、SHA-256、处理器架构和扩展身份。更新信任本 GitHub 仓库和发布流程，校验值并非独立的数字签名。若无法连接 GitHub，收发邮件仍可用。需要修复时，请关闭所有 MAIL 标签页，再双击下载的最新版程序。
-
-## 收藏夹入口
-
-- 固定页面是 `chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html`，地址中没有密码或登录令牌。此入口只在安装并启用了 MAIL 的 Edge 配置文件中有效。收藏同步到另一台电脑后，需要在那台电脑上单独设置。
-- Edge 通过本机消息按需启动 MAIL.exe，专用密码只在扩展登录页输入。登录后默认在同一标签页打开本机阅读页。如果本机网页暂时无法打开，MAIL 会自动沿用扩展阅读页，无需选择或确认。每个阅读页独立监听 127.0.0.1 的随机端口，使用一次性启动码换取当前会话令牌，关闭对应标签页后结束监听。扩展只申请 nativeMessaging 权限，不读取收藏夹。MAIL 不修改开机启动项或浏览器安全策略。Edge 可能提示你检查开发人员模式扩展。
-- 如需临时使用便携模式，可以在命令行运行 `MAIL.exe --portable`。每次启动都会生成临时的 127.0.0.1 地址和令牌，该模式要手动启动程序。请勿直接打开包内的 HTML 文件。
-
-## 网页翻译
-
-1. 从原收藏打开 MAIL。在地址栏显示本机地址 127.0.0.1 后，打开外文邮件，使用翻译扩展的“网页翻译”。不同扩展对本机地址的支持可能不同。请只授权你信任的翻译扩展访问本机网页。具有访问权限的扩展可能读取邮件和网页会话，翻译服务也可能收到正文。
-2. 普通图文邮件会在隔离框架里解析排版，随后在阅读页重建文字、链接和图片。原始脚本、样式表、表单和事件不会复制到阅读页。异常或复杂的排版会保留隔离视图。若插件只翻译标题，点正文下方的“显示纯文本”后再翻译。
-3. 需要保留原来的扩展阅读模式时，可以打开 `chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html#private`。此入口不启动本机网页，不支持其他扩展的网页翻译。
-
-## 整理邮件
-
-阅读区顶部的图标参考 iCloud.com 桌面版的排列，从左到右依次是**回复、回复全部、转发、移动邮件、删除邮件、更多操作**。鼠标悬停可查看名称。点“更多操作”（•••）可找到旗标、已读状态、归档、垃圾邮件、标头、打印和下载等操作。
-
-![深色模式下的阅读工具栏和展开的“更多操作”菜单](docs/screenshots/menu.png)
-
-常用归档时，点左侧“邮箱”旁的齿轮，勾选“工具栏显示归档”，就能用归档图标替换删除图标。删除仍在“更多操作”底部。这项选择只对当前页面生效，不会更改 iCloud.com 的设置。
-
-| 想做什么 | 在 MAIL 中的操作 |
+| Task | How it works |
 | --- | --- |
-| 不打开邮件就整理 | 在列表中将鼠标移到邮件上，点出现的“•••” |
-| 一次处理多封 | 点列表上方的圆圈对勾，或按住 Ctrl 点选邮件，再用“标记”“移动”或“废纸篓”。可全选本页，最多 30 封 |
-| 归档或恢复 | 点“更多操作” → “归档邮件”。批量操作时点“移动”并选择“归档”。在归档或废纸篓中，可用“更多操作” → “将邮件移至收件箱”恢复 |
-| 整理垃圾邮件 | 在“更多操作”中选“将邮件移至垃圾邮件”。在垃圾邮件中选“报告非垃圾邮件”可移回收件箱 |
-| 添加或管理文件夹 | 点左侧“文件夹”旁的加号新建。选中自建文件夹后，点名称旁的“•••”可重命名、移动或删除空文件夹 |
-| 整个文件夹标为已读 | 点“邮箱”旁的齿轮，选“全部标为已读”。确认后作用于当前文件夹所有页面，包括筛选范围外的邮件 |
-| 删除邮件 | 普通删除会移到废纸篓。在废纸篓中，可选中邮件永久删除，或点齿轮选“清空废纸篓”。永久删除和清空都需确认，确认后无法恢复 |
+| Read | Open a message to mark it as read. Previewing the list or hovering over a row leaves it unread. Use **Show Plain Text** below a rich message to change views. |
+| Search | Enter a term and press **Enter**. Combine up to four terms, select a field or a date range, or filter by read status and flag. Search runs in the current mailbox. |
+| Organize | Drag a message to a mailbox. Use **More** for additional actions, including Archive and Junk. Select several messages with **Ctrl** or **Shift**, or select the current page of up to 30 messages. |
+| Delete | Delete moves mail to Trash. Move it back to the inbox to restore it. Permanent deletion and emptying Trash require confirmation. Changes sync to iCloud. |
+| Write | Compose, reply or forward. Add formatting, drag files into the composer or paste a screenshot. Save a draft before closing the tab. MAIL does not autosave drafts. |
+| Download | Click an attachment, including a named inline photo or document, to save it. Use **More** to download a complete message as an `.eml` file when available. |
 
-![选择多封邮件并打开批量标记菜单](docs/screenshots/batch.png)
+Available actions depend on the mailbox and server permissions. For an Archive button in the toolbar, open **Mailbox Settings → Show Archive in Toolbar**. Use iCloud.com for server rules, forwarding settings and alias management.
 
-操作会同步到 iCloud，在其他设备上也会生效。按 [Apple 的删除说明](https://support.apple.com/zh-cn/guide/icloud/mm6b1a7ab7/icloud)，邮件通常在废纸篓保留 30 天。其他客户端可能提前清除。可参阅 Apple 的[归档](https://support.apple.com/zh-cn/guide/icloud/mm6b1a18bd/icloud)、[垃圾邮件](https://support.apple.com/zh-cn/guide/icloud/mm6b1a2ced/icloud)、[文件夹](https://support.apple.com/zh-cn/guide/icloud/mm6b1a6730/icloud)和[搜索、过滤和标记](https://support.apple.com/zh-cn/guide/icloud/mm6b1a12f9/icloud)说明。
+[Apple’s 20 MB message limit](https://support.apple.com/en-us/102198) includes headers, message text and encoded attachments. A short message typically fits about 14 MB of files. MAIL checks the encoded size before sending. Mail Drop is unavailable through this client.
 
-可用按钮取决于文件夹、写入权限和服务器能力。移动优先使用 UID MOVE。只有支持 UIDPLUS 和定向删除时，才会在核实复制结果后移除源邮件。未收到完整确认时可能已有副本，请先检查目标文件夹。永久删除只在支持定向清除的废纸篓中开放。清空操作只处理确认前统计的邮件。MAIL 不会清除其他客户端标记的无关邮件。
+## Privacy and translation
 
-iCloud.com 的 VIP 名单、云端规则、自动清理、自动转发、别名和隐藏邮件地址管理等没有通过 iCloud 的 IMAP 与 SMTP 接口开放给本程序，MAIL 不提供这些设置。
+- **Credentials.** The extension asks only for native messaging access. The local program connects directly to Apple over encrypted IMAP and SMTP connections. Windows Credential Manager stores the app-specific password for the current Windows user. Closing a tab keeps the sign-in. Signing out removes the saved credential. A revoked password requires a new sign-in.
+- **Local data.** MAIL keeps previews, recently opened messages, searches and images in session memory. It has no on-disk mailbox cache. It saves installation files, language and update preferences, and may save a timestamp for the preferred IMAP login format. Files you explicitly download go to your browser’s download location.
+- **Remote images.** Opening a message automatically loads public HTTPS images and backgrounds. Senders may learn your IP address and when you opened the message. MAIL does not provide Apple’s Mail Privacy Protection relay. Email scripts and forms are blocked. Complex layouts, unavailable images and very large messages can differ from Apple Mail.
+- **Translation.** The favorite normally opens a temporary local reading page in the same tab. A translation extension with access to that page can read messages and may send them to its provider. Grant access only to extensions you trust. If a message does not translate, try **Show Plain Text**. If the local page is unavailable, MAIL silently uses the extension reader. To always use that reader, append `#private` to the permanent address.
 
-## 收件与阅读
+## Updates
 
-邮件列表和阅读区参考 [Apple 的 iCloud.com 邮件阅读说明](https://support.apple.com/zh-cn/guide/icloud/mm6b1a0b80/1.0/icloud/1.0)。MAIL 是独立客户端，保留原来的收藏夹入口、本机登录和更新功能。截图用虚构邮件演示。
+Choose **Updates → Check for Updates → Update Now**. Once installation finishes, close all MAIL tabs and reopen the original favorite. The extension and the Windows program update together. Keep your existing sign-in.
 
-- 收件箱、已发送和归档中的部分邮件会显示一行预览。只从当前页面已经准备好的正文提取，不额外下载邮件。正文未准备好或邮件较大时，预览可能为空。
-- 点开后先显示发件人、时间和收件人。多人收件或抄送时，点人数旁的箭头展开地址。回复地址与发件地址不同时，会显示“回复给”。密送地址仅在自己的已发送或草稿中有相应标头时显示，不参与回复全部。
-- 阅读工具栏会停留在上方。附件有大小信息时会显示在文件名旁。手机发来的多段文字和照片会尽量按原顺序展示，图文和纯文本两种版本不会重复拼接。
+[Update dialog](docs/screenshots/updates.png) · [Dark mode](docs/screenshots/updates-dark.png)
 
-- 从左侧邮箱列表切换文件夹。窗口较窄时，点“收件箱”左边的侧栏图标展开列表。需要立即收信时，点“邮箱”旁的圆形刷新箭头。
-- 在邮件列表上方输入关键词并按回车。点列表右上方的过滤图标可筛选未读、已读或有旗标的邮件。展开“指定字段和日期”可按发件人、收件人、抄送、主题或正文搜索，起止日期均计入范围。搜索和筛选由 iCloud 处理。
-- 收件箱第一页在前台时，每两分钟检查一次新邮件。从其他标签页切回来，如果距上次取信已满 15 秒，MAIL 会主动检查。搜索、翻页、写信或打开对话框时暂停这项检查。关闭 MAIL 后不会常驻后台。
-- 网络恢复或电脑从休眠中唤醒后，MAIL 会尝试重新同步当前文件夹，保留搜索条件。如果正文因断网没有打开，恢复时只重试仍选中的那封。写信时会等窗口关闭，密码验证失败时会暂停重试。
-- 点开邮件自动同步已读。浏览列表、预读、搜索和单独下载附件均不会改变已读状态。可在图文正文下方切换纯文本与图文。
-- 点“更多操作” → “下载邮件”，可将完整原件保存为 `.eml` 文件。原件超出读取上限时不会保存残缺文件。选择“显示所有标头”可按需读取标头，超过 256 KiB 会标明截断。
-- 打开时先加载屏幕内的图片，切换邮件会取消上一封尚未完成的图片请求。保留原始图文排版，包括内嵌图片、表格、颜色和背景图。MAIL 使用隔离框架解析邮件，禁止执行邮件脚本和提交表单。转发、草稿和写信仍使用纯文本。部分特殊样式、外部字体、交互内容及超大图片可能与 Apple 官方客户端有差异。
-- **打开邮件时会自动加载外部图片和背景图。** 本机程序通过 HTTPS 获取图片。对方可能看到你的 IP 地址和打开时间，带唯一标识的图片可以用于跟踪阅读。MAIL 不提供 Apple 邮件隐私保护的中继功能。只支持可通过公共 HTTPS 地址取得的图片，单张外部图片上限 6 MiB。
+The installed version checks GitHub Releases daily while MAIL is in use unless you turn off automatic updates. GitHub receives normal download requests. MAIL sends no email or credentials with them. The updater verifies the release source, SHA-256 digest, architecture and extension identity. Checksums rely on the security of this repository and its release workflow.
 
-## 回复与附件
+If GitHub limits requests, wait until the displayed retry time or close all MAIL tabs and run the latest EXE. For version 1.5, use the EXE and click **Reload** for MAIL in `edge://extensions` once. The ZIP files are for the updater and source review.
 
-成功回复或转发后，邮件列表会显示对应箭头。原信文件夹仍处于选中状态且服务器允许时，MAIL 会尝试同步该标记。若服务器不支持或拒绝，刷新后箭头可能消失，已发送的邮件不会因此重发。
+## Remove MAIL
 
-在“已发送”中点击“回复”，MAIL 会填入原来的第一位其他收件人。需要联系多位收件人时，请用“回复全部”。两种回复都不会带出密送地址。原邮件留在窗口后方，写完可以直接发送，也可以点“存为新草稿”稍后再发。
+Sign out first to remove the saved password. Close all MAIL tabs and remove the extension and favorite from Edge. Press **Win+R**, run `"%LOCALAPPDATA%\MAIL-iCloud\MAIL.exe" --remove-edge`, then delete the `%LOCALAPPDATA%\MAIL-iCloud` folder. You can also revoke the app-specific password in your Apple Account.
 
-![深色模式下的写邮件窗口，已附上湖畔风景图片，下方显示原文件大小和整封邮件预估大小](docs/screenshots/reply.png)
+## Development
 
-- 点邮件列表上方的方框铅笔图标“写邮件”，输入收件人、主题、正文。多个地址用逗号分隔。可展开抄送和密送、添加附件。仅在点击“发送”后发信。请核对收件人，尤其是回复、回复全部或转发时。转发包含列出的附件，可逐个移除。
-- **添加文件**　点“附件”，或把文件直接拖进写信窗口。用 Windows 截图后在写信窗口按 **Ctrl+V**，截图会作为附件加入。粘贴文字仍会输入文字。点击文件名旁的 × 可以移除该文件。
-- **大小提示**　文件名旁显示原始大小，下方显示附件合计和整封邮件的预估大小。估算时只在本机处理正文、收件人、文件名和大小，无需读取附件内容。转发时会利用现有信息预估大小。标有“约”的数值仅作提醒，无法预估时会在发送前核对。原附件由本机程序直接准备，浏览器只接收文件信息和进度。
-- 可以手动“存为新草稿”。从草稿打开“用作新邮件”会保留原草稿。后台账户检查不会清空正在编辑的内容。关闭标签页前请自行保存草稿，MAIL 没有后台自动保存。发信使用登录的主要邮箱地址。发送成功后尝试在服务器的“已发送”中保留一份副本。若发送结果不确定，请先检查“已发送”。当前写信窗口会保留内容，再次发送需要明确确认。恢复连接不会重发邮件或重复保存草稿。
-- **发送附件**　1.8 取消了原来的 10 MiB 和 10 个附件限制。按 [Apple 公布的限制](https://support.apple.com/zh-cn/102198)，普通邮件整封上限为 20 MB。文件编码后会变大，正文较短时通常可以附上合计约 14 MB 的文件。发送和保存草稿前会核对整封邮件的实际编码大小。若发件服务器声明了更低的上限，发送时也会检查。超限时可移除部分文件，已写的内容会保留。
-- **下载附件**　点击文件名即可下载，无单个 10 MiB 的限制。下载、准备发送和读取转发附件时会显示进度。传输中断时请重新点击，MAIL 收齐文件后才交给浏览器保存。不要打开来源不明的文件。
-- 普通附件通过 iCloud 的 IMAP 和 SMTP 收发，不需另行登录网页或上传到第三方网盘。Apple 的“邮包”（Mail Drop，最高 5 GB）需要另外的服务，MAIL 不支持用它发信。
-- 遇到无法分段读取的邮件，最多读取前 20 MiB。纯文本显示约 135 KB。特别大或结构复杂的邮件可能只显示部分正文，缺少附件和转发选项。
+[Build and test](docs/BUILD.md) · [Performance measurements](docs/PERFORMANCE.md) · [Third-party notices](cmd/mail/NOTICES.txt)
 
-## 打开速度与隐私
-
-点击原收藏后，MAIL 在 Edge 打开阅读页的同时连接 iCloud、选中收件箱。最新 10 封的发件人、主题等信息先显示，看到就能点开。其余最多 20 封和附件标记随后补齐。会先请求这些摘要和最新的小邮件，再获取文件夹列表。文件夹和部分整理操作可能稍后才出现。首次打开仍需联网，实际等待时间取决于网络和 iCloud 响应。可查看[新旧版模拟测试与复测方法](PERFORMANCE.md)。
-
-- 收件箱首批预读最多 3 封小邮件，优先请求最新一封，同时获取附件结构。打开完整列表后，收件箱、已发送和归档可预读最多 6 封。滚动停下、悬停或使用键盘选择时，MAIL 会尝试预读附近的小邮件。每批合计最多 384 KiB，常规预读单封上限 128 KiB，按阅读位置预读单封上限 256 KiB。
-- 在这些文件夹中停留时，MAIL 根据传输耗时分批准备当前页其余小邮件，每批最多 4 封，额外预读合计最多 2 MiB。普通列表也会预取下一页摘要，最多保留 3 页，60 秒到期。其他设备上的改动可能稍后才显示，可手动刷新。
-- 预读会逐封交出已经收到的正文，点击时不必等待整批完成。鼠标停留或翻页时优先请求目标邮件。连续点击时优先显示最后选择的邮件。切回已在内存中的邮件时，即使另一封还在下载也能显示。预读会准备正文和排版，不会标为已读，也不会向发件人的图片服务器请求图片。打开邮件时才同步已读，服务器确认前就可以看正文。如果确认失败，当前邮件会提示你。
-- 每个阅读页按需增加一条只读 IMAP 连接，供预读或在主连接忙时取回正文。如果主连接还在预读其他邮件，点击时会优先使用已经就绪的空闲连接。快速切回同页时，符合大小和状态检查的正文可以直接复用。辅助连接空闲约 45 秒后关闭，服务器拒绝时沿用主连接。浏览大批邮件时可能增加网络流量。关闭标签页后不会常驻。
-- 很长的多行纯文本先排出开头，后面的段落会在滚动时或空闲时排版。较复杂的图文邮件先在隔离框架内显示，适合网页翻译的视图随后分段生成。重开时可在同一标签页复用排版样式，最多 5 封、约 3 MiB、2 分钟。切换文件夹或退出时清除。
-- 最近邮件的原始数据仅在当前阅读会话的内存中复用，最多 30 封、合计 12 MiB，单封超过 3 MiB 不缓存。另有临时排版数据和最多 16 MiB 允许缓存的外部图片。复用时间不超过 5 分钟，更换账户或断开会话后失效。MAIL 不会将邮件或外部图片写入磁盘缓存。主动下载的邮件和附件由浏览器保存。
-- 列表会请求邮件结构以识别附件。部分服务器会省略结构，回形针会在打开后补上。打开 512 KiB 以上的邮件时，MAIL 会尽量把较大的普通附件与正文分开，只在下载或转发需要时取回文件。内嵌图片仍随正文显示。如果服务器不支持分段读取或邮件结构特殊，会回退到整封读取。已知无法分段的邮件在列表信息有效时会跳过重复的结构查询。首次打开这类邮件仍可能需要等待。
-
-## 图文排版
-
-对于居中的深色整页模板，MAIL 会尽量用主体颜色填满两侧和底部的空白。如果正文分成多段深色区域，每段的侧边会跟随各自的底色。下方另有联系信息、退订链接等浅底内容时，会保留独立的页脚。切换宽窄窗口或使用网页翻译后会重新测量排版。
-
-正文会尽量保留发件人指定的底色、渐变、背景图、表格间距和图片比例。切换 Windows 深浅主题或调整阅读栏宽度时，会重新应用邮件中的相应样式。指定了浅色背景的邮件在深色界面中仍可能保持浅色。外部字体、脚本、交互表单和部分复杂样式受到限制，显示效果可能与 iCloud.com 有差异。
-
-一封邮件可能为同一张图提供多种分辨率。MAIL 会跟随阅读区宽度选择尺寸，并优先使用邮件自带的图片。备用图已经显示时，不会只因另一种分辨率下载失败而提示缺图。如果同一资源还用于缺失的背景，仍会保留提示。
-
-## 如果图片没有显示
-
-- 正文会先显示已经收到的内容。加载不成功时，点“回复”旁的图片图标可查看原因。临时网络问题可以点“重试”补载缺少的图片，不会重新打开邮件或重置已读标记。图片链接过期、需要登录、服务器拒绝访问时，MAIL 无法替发件人恢复原图。单封邮件最多自动请求 96 个不同地址，图文视图中本机程序传入的图片合计最多 32 MiB。
-- 图片下载会读取 Windows 当前用户启用的手动代理、例外地址及显式配置的 HTTP 或 HTTPS 自动代理脚本（PAC）。匹配脚本时只提供图片服务器地址，不附带具体路径或参数。设置了 HTTPS_PROXY 时优先采用该环境变量和 NO_PROXY 规则。本机下载不使用仅在浏览器扩展内配置的代理。若提示没有可用的公网地址，请检查 Windows 的网络与代理设置。MAIL 不会为加载邮件图片直接连接局域网或回环地址。程序不会修改系统代理或连接公共图片中转服务。此设置不影响收发邮件。
-- **使用 Clash 或 Mihomo 的 TUN 模式**时，图片域名可能解析到临时分配的虚拟地址。MAIL 可识别常用的 198.18.0.0/15 地址范围，验证 Windows 路由后，通过对应虚拟网卡下载图片并核对原域名的 HTTPS 证书。这个处理适用于所有发件人的正文图片、背景图和高清图。虚拟网卡未运行、自定义地址范围不匹配时，可在代理软件中确认系统代理是否可用。无需关闭 TUN，也不要关闭防火墙。
-- 图片随阅读栏宽度等比缩放。外部字体和明确标成 1×1 像素的外部小图不参与加载或失败计数。其他可见图片仍可能用于跟踪打开时间。
-- 本机网页遇到 DNS 或连接失败时，可对指定 Google 静态图片和 GitHub 头像尝试浏览器加载。通过无凭据的隔离框架请求原图，不携带原浏览器 Cookie 或邮件地址作为来源。其他来源继续使用本机下载规则。网络仍无法连接、链接失效或地址不符合规则时，图片可能继续缺失。
-- GitHub 版本不附带第三方图片缓存。首次打开邮件时，外部图片通过网络加载。
-
-## 退出和安全
-
-右上角“退出”会删除这台电脑上当前 Windows 用户保存的 MAIL 凭据。也可在 Windows 控制面板 → 凭据管理器 → Windows 凭据 → 普通凭据中删除 `MAIL/iCloud/IMAP`。删除程序本身不会删除凭据。彻底停用时，也请在 Apple 账户中撤销这个 App 专用密码。
-
-- 只建议在个人电脑上使用。MAIL 每次记住一个账户。Windows 按当前用户保存凭据，同一 Windows 账户下的程序可能读取它。离开电脑时请锁屏。能读取网页内容的浏览器扩展也可能看到邮件。
-- 程序经加密连接访问 `imap.mail.me.com:993` 和 `smtp.mail.me.com:587`。发信强制先建立 STARTTLS。邮件不经过第三方邮箱网站。邮件图片的请求不携带 iCloud 凭据或 Edge 的 Cookie。
-- 便携模式仅监听 IPv4 本机回环地址。页面通过随机令牌调用本机程序，浏览器会话存储只保存临时访问令牌。首次验证时专用密码会经过 Edge 的 MAIL 登录窗口，本机程序验证成功后存入 Windows 凭据管理器。MAIL 在提交后清空密码框，不将密码写入网页存储。如果 Edge 提示保存，建议选择不保存。可读取 MAIL 页面的扩展也可能读取密码，请只启用可信扩展。标签页停止联系约三分钟后，空闲的本机进程退出。Edge 休眠标签页可能导致连接关闭，重新以 `--portable` 启动即可。
-
-## 卸载
-
-如果要删除登录信息，请先在 MAIL 中点“退出”。关闭所有 MAIL 标签页，在 Edge 中移除 MAIL 扩展和收藏。按 Win+R，在“运行”中输入 `"%LOCALAPPDATA%\MAIL-iCloud\MAIL.exe" --remove-edge`，确认注销后删除 `%LOCALAPPDATA%\MAIL-iCloud` 文件夹。注销只会移除当前用户的本机消息注册项。
-
-## 参考
-
-[Apple 邮件服务器设置](https://support.apple.com/zh-cn/102525) · [Apple 专用密码说明](https://support.apple.com/zh-cn/102654) · [iCloud 邮件使用手册](https://support.apple.com/zh-cn/guide/icloud/mm6b1a5a47/icloud) · [Microsoft Edge 本机消息](https://learn.microsoft.com/zh-cn/microsoft-edge/extensions/developer-guide/native-messaging)
+MAIL is an independent project. Apple and Microsoft do not sponsor or endorse it.

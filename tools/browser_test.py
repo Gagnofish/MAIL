@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
-EDGE = Path(__file__).resolve().parents[1] / "edge"
+EDGE = Path(__file__).resolve().parents[1] / "cmd" / "mail" / "edge"
 ORIGIN = "http://127.0.0.1:8123"
 
 
@@ -56,7 +56,7 @@ def fixture(route):
     if name in ("app.js", "style.css", "icon.svg", "index.html"):
         return route.fulfill(path=EDGE / name)
     if name == "api" and req.post_data_json["op"] == "state":
-        return route.fulfill(json={})
+        return route.fulfill(json={"language":"zh-CN"})
     return route.abort()
 
 
@@ -456,7 +456,7 @@ def check_reader(p):
         calls.append(q["op"])
         result = {}
         if q["op"] == "state":
-            result = {"email":"demo@icloud.com"}
+            result = {"email":"demo@icloud.com","language":"zh-CN"}
         if q["op"] == "list":
             result = {"total":2, "validity":1, "messages":[
                 {"uid":1,"subject":"Setup"}, {"uid":2,"subject":"Comment"}]}

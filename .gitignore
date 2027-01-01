@@ -5,6 +5,8 @@ native-host.json
 PublicImages.json
 *.eml
 *.mbox
+__pycache__/
+*.pyc
 .env
 
 /dist/

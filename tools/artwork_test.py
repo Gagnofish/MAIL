@@ -1,17 +1,15 @@
 """Exercise delayed picture candidates without a mailbox. Pass a git tag for comparison."""
 from re import search
 from shutil import which
-from subprocess import check_output
 from sys import argv
 
 from playwright.sync_api import sync_playwright
 
-from layout_test import ROOT, page
+from layout_test import page, source_file
 
 
 def setup(p, ref):
-    source = (check_output(["git", "show", ref+":render.go"], cwd=ROOT, text=True)
-              if ref else (ROOT/"render.go").read_text())
+    source = source_file(ref, "render.go").decode()
     policy = search(r"const framePolicy = `([^`]+)`", source)[1]
     p.evaluate("""head=>{
       let generation=0;

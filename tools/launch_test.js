@@ -25,7 +25,7 @@ const runtime = {id,getURL:s=>"chrome-extension://"+id+"/"+s,
 const markers=new Set();
 const caches={keys:async()=>[...markers], delete:async name=>markers.delete(name)};
 const ctx=vm.createContext({caches,chrome:{tabs,runtime,action:{onClicked:event()}},setTimeout,clearTimeout});
-vm.runInContext(fs.readFileSync(path.join(__dirname,"../edge/open.js"),"utf8"),ctx);
+vm.runInContext(fs.readFileSync(path.join(__dirname,"../cmd/mail/edge/open.js"),"utf8"),ctx);
 function ask(tabId,from=url) {
   let reply;
   runtime.onMessage.fire({op:"openWeb"},{id,frameId:0,url:from,tab:{id:tabId}},r=>reply=r);

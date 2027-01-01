@@ -26,7 +26,7 @@ def series(browser, binary):
         url = json.loads(host.stdout.read(size))["url"]
         assert urlsplit(url).hostname == "127.0.0.1"
         p.goto(url)
-        return p.evaluate("""async () => {
+        return p.evaluate("""async ([checkPoll,checkFolders]) => {
         const timer = ms=>new Promise(r=>setTimeout(r,ms))
         const next = ()=>new Promise(r=>requestAnimationFrame(r))
         const row = uid=>document.querySelector('[data-uid="'+uid+'"] .openRow')
@@ -44,10 +44,38 @@ def series(browser, binary):
           return Math.round(performance.now()-t)
         }
         await until(()=>row(65)?.offsetWidth)
+        if (checkFolders) {
+          await until(()=>!partialPage && document.querySelector('.mailbox[data-name="Archive"]'))
+          await timer(2200)
+          const t=performance.now()
+          document.querySelector('#query').value="Subject"
+          document.querySelector('#find').requestSubmit()
+          await until(()=>validity && row(62)?.offsetWidth && document.querySelectorAll('.message').length===4)
+          const search=Math.round(performance.now()-t)
+          const start=performance.now()
+          document.querySelector('.mailbox[data-name="Archive"]').click()
+          await until(()=>validity && folder==="Archive" && row(36)?.offsetWidth)
+          if (document.querySelectorAll('.message').length!==30 || document.querySelector('#query').value)
+            throw Error("search not cleared on folder switch")
+          return {search,archive:Math.round(performance.now()-start)}
+        }
         const first=await click(65)
         await until(()=>row(36)?.offsetWidth)
         await timer(360)
         const ready=await click(64)
+        if (checkPoll) {
+          await timer(3400)
+          if (!canSync()) throw Error("not ready for inbox recheck")
+          const before=lastCheck, t=performance.now()
+          const sync=refreshList().then(()=>Math.round(performance.now()-t))
+          await timer(35)
+          if (!checking) throw Error("click did not overlap the server check")
+          const during=await click(65)
+          const refresh=await sync
+          if (lastCheck===before || row(65).closest(".message").mail.unread || active.m.uid!==65)
+            throw Error("flag refresh or selection failed")
+          return {refresh,during}
+        }
         await timer(30)
         const hit=await click(65)
         await timer(30)
@@ -56,7 +84,7 @@ def series(browser, binary):
         const switchBack=await click(65)
         const again=await click(64)
         return {first,ready,hit,switchBack,again}
-        }""")
+        }""", [os.getenv("MAIL_POLL") == "1", os.getenv("MAIL_FOLDERS") == "1"])
     finally:
         p.close()
         host.stdin.close()
@@ -67,8 +95,8 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=shutil.which("chromium"), headless=True)
         results = {b: [] for b in sys.argv[1:]}
-        for _ in range(int(os.getenv("TRIALS", "5"))):
-            for binary, rows in results.items():
+        for i in range(int(os.getenv("TRIALS", "5"))):
+            for binary, rows in list(results.items())[::1 if i%2 == 0 else -1]:
                 rows.append(series(browser, binary))
                 print(binary, rows[-1], flush=True)
         for binary, rows in results.items():

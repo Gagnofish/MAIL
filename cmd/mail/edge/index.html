@@ -1,0 +1,319 @@
+<!doctype html>
+<html spellcheck="false">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  <title>MAIL</title>
+  <link rel="icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+  <symbol id="replyIcon" viewBox="0 0 24 24"><path d="M10 5 3 11l7 6v-4c5.6 0 8 1.7 11 6-.6-7-3.2-10-11-10Z"/></symbol>
+  <symbol id="replyAllIcon" viewBox="0 0 24 24"><path d="M7 5 1 11l6 6M13 5l-6 6 6 6v-4c4 0 7 1.5 9 6-.3-6.5-2-9.5-9-10Z"/></symbol>
+  <symbol id="forwardIcon" viewBox="0 0 24 24"><path d="m14 5 7 6-7 6v-4c-5.6 0-8 1.7-11 6 .6-7 3.2-10 11-10Z"/></symbol>
+  <symbol id="moveIcon" viewBox="0 0 24 24"><path d="M3 7V5q0-1 1-1h6l3 3h7q1 0 1 1v10q0 2-2 2H5q-2 0-2-2ZM3 9h18"/></symbol>
+  <symbol id="paneIcon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16M5 8h1m-1 3h1"/></symbol>
+  <symbol id="gearIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.3"/><path d="m10 2-.7 2.5L7 5.7l-2.4-.5-2 3.3 1.8 2v3l-1.8 2 2 3.3 2.4-.5 2.3 1.2L10 22h4l.7-2.5 2.3-1.2 2.4.5 2-3.3-1.8-2v-3l1.8-2-2-3.3-2.4.5-2.3-1.2L14 2Z"/></symbol>
+  <symbol id="inboxIcon" viewBox="0 0 24 24"><path d="M2 13 6 5h12l4 8v6H2Zm0 0h6l1 3h6l1-3h6"/></symbol>
+  <symbol id="mailIcon" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></symbol>
+  <symbol id="flagIcon" viewBox="0 0 24 24"><path d="M5 21V4c6-4 9 4 15 0v11c-6 4-9-4-15 0"/></symbol>
+  <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M21 3 3 10l7 3 3 8ZM10 13 21 3"/></symbol>
+  <symbol id="draftIcon" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v6h5M8 13h8m-8 4h6"/></symbol>
+  <symbol id="junkIcon" viewBox="0 0 24 24"><path d="M4 4h16v16H4ZM9 9l6 6m0-6-6 6"/></symbol>
+  <symbol id="printIcon" viewBox="0 0 24 24"><path d="M6 8V3h12v5M6 17H2V8h20v9h-4M6 13h12v8H6Zm11-2h1"/></symbol>
+  <symbol id="downloadIcon" viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M4 15v5h16v-5"/></symbol>
+  <symbol id="moreIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.5"/></symbol>
+  <symbol id="binIcon" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14M10 10v7m4-7v7"/></symbol>
+  <symbol id="boxIcon" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v10q0 1 1 1h14q1 0 1-1V9m-10 4h4"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 0 1 15-3l2 3m0-6v6h-6M20 14a8.5 8.5 0 0 1-15 3l-2-3m0 6v-6h6"/></symbol>
+  <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="calendarIcon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M7 14h2m3 0h2m-7 3.5h2"/></symbol>
+  <symbol id="chev" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="paperclip" viewBox="0 0 24 24"><path d="M20 12 11 21A6 6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></symbol>
+</svg>
+<main translate="no" lang="en" id="onboard" hidden>
+  <section class="panel">
+    <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
+    <section id="saveFavorite" hidden>
+      <p>Press Ctrl+D to add MAIL to your Edge favorites. Open the favorite to check your inbox.</p>
+      <button type="button" class="primary" id="enterMail">Open Inbox</button>
+    </section>
+    <form id="login" autocomplete="off">
+      <p id="bookmarkHint" hidden>Press Ctrl+D before signing in to save MAIL to your favorites.</p>
+      <input id="address" placeholder="iCloud email address" type="email" aria-label="iCloud email address" maxlength="80" required spellcheck="false" autocapitalize="off" autocomplete="off">
+      <button class="primary" id="connect" type="submit">Sign In</button>
+      <div id="loginInfo" role="status" hidden></div>
+      <p class="help">Use an <a href="https://account.apple.com/" target="_blank" rel="noreferrer noopener" title="Create a password in your Apple Account">app-specific password</a> for automatic sign-in.</p>
+      <button type="button" id="loginUpdates">Check for Updates</button>
+      <button type="button" id="backToInbox" hidden>Back</button>
+    </form>
+    <button type="button" class="language" id="loginLanguage" lang="zh-CN">简体中文</button>
+    <section id="unavailable" hidden>
+      <p id="reason"></p>
+      <button class="primary" id="retry">Retry</button>
+    </section>
+  </section>
+</main>
+<dialog translate="no" lang="en" id="auth" aria-labelledby="authTitle">
+  <form id="verify" autocomplete="off">
+    <div class="authHead">
+      <img src="icon.svg" width="36" height="36" alt="">
+      <div><h2 id="authTitle">App-Specific Password</h2><div id="authEmail"></div></div>
+    </div>
+    <div class="secretField">
+      <input id="secret" type="password" spellcheck="false" autocomplete="off" aria-label="App-Specific Password" placeholder="xxxx-xxxx-xxxx-xxxx" autocapitalize="off" maxlength="32" autofocus required>
+      <button id="reveal" type="button" title="Show password" aria-label="Show password" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M2 12Q6 5 12 5T22 12Q18 19 12 19T2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="m4 3 16 18"/></svg>
+      </button>
+    </div>
+    <div id="authInfo" role="status" hidden></div>
+    <p>Windows Credential Manager stores the password after verification.<br>Never enter your main Apple Account password.</p>
+    <a href="https://account.apple.com/" target="_blank" rel="noopener noreferrer">Create an app-specific password ↗</a>
+    <div class="buttons"><button type="button" id="cancelAuth">Cancel</button><button class="primary" id="loginNow">Sign In</button></div>
+  </form>
+</dialog>
+<main id="inbox" hidden>
+  <header translate="no" lang="en">
+    <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
+    <span id="email"></span>
+    <button class="language" id="mailLanguage" lang="zh-CN">简体中文</button>
+    <button id="openUpdates" title="Check for Updates" aria-label="Check for Updates">
+      <svg viewBox="0 0 24 24"><path d="M12 4v11m-4-4 4 4 4-4M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+      <span>Updates</span>
+    </button>
+    <button id="logout">Sign Out</button>
+  </header>
+  <div class="workspace">
+    <nav id="mailboxes" aria-label="Mailboxes" translate="no" lang="en">
+      <div class="navTitle">
+        <strong>Mailboxes</strong>
+        <button id="refreshBtn" title="Refresh" aria-label="Refresh"><svg><use href="#refresh"/></svg></button>
+        <button id="folderBtn" title="Mailbox Settings" aria-label="Mailbox Settings" popovertarget="folderMenu"><svg><use href="#gearIcon"/></svg></button>
+        <button id="closeFolders" title="Close mailboxes" aria-label="Close mailboxes"><svg><use href="#paneIcon"/></svg></button>
+        <div class="menu" id="folderMenu" popover>
+          <button id="archiveOption" role="menuitemcheckbox" aria-checked="false"><svg><use href="#boxIcon"/></svg>Show Archive in Toolbar</button>
+          <button id="emptyTrash" hidden><svg><use href="#binIcon"/></svg>Empty Trash…</button>
+          <button id="readFolder" hidden><svg><use href="#mailIcon"/></svg>Mark All as Read…</button>
+        </div>
+      </div>
+      <div id="folders"></div>
+      <div class="navTitle subTitle">Folders<button id="createFolder" title="Add Folder" aria-label="Add Folder"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button></div>
+      <div id="customFolders"></div>
+      <div class="menu" id="customMenu" popover>
+        <button id="renameFolder">Rename or Move…</button>
+        <button id="deleteFolder" class="danger">Delete Empty Folder…</button>
+      </div>
+    </nav>
+    <section translate="no" lang="en" id="sidebar">
+      <div class="bar">
+        <button id="toggleFolders" title="Mailbox List" aria-label="Mailbox List" aria-controls="mailboxes"><svg><use href="#paneIcon"/></svg></button>
+        <strong id="boxName">Inbox</strong>
+        <button id="new" title="New Message (Alt+Shift+N)" aria-label="Compose" aria-keyshortcuts="Alt+Shift+N">
+          <svg viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4L19 2l3 3-9 9Z"/></svg>
+        </button>
+        <button id="selectBtn" title="Select Messages" aria-label="Select Messages" aria-pressed="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg></button>
+        <button id="searchBtn" title="Filter Messages" aria-label="Filter Messages" aria-expanded="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M7 9h10m-8 3h6m-4 3h2"/></svg></button>
+      </div>
+      <div class="searchBox">
+        <div class="searchEntry">
+          <label class="searchLine"><svg><use href="#searchIcon"/></svg><input form="find" id="query" type="search" maxlength="80" placeholder="Search" aria-label="Search Mail" autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false"></label>
+          <button id="cancelSearch" hidden>Cancel</button>
+        </div>
+        <div id="searchTerms" role="group" aria-label="Search Terms" hidden></div>
+        <div id="suggestions" role="listbox" aria-label="Search Suggestions" hidden></div>
+      </div>
+      <form id="find" hidden>
+        <select id="filter" aria-label="Filter By">
+          <option value="">All</option><option value="unread">Unread</option><option value="read">Read</option><option value="starred">Flagged</option>
+          <option value="unreadStarred">Unread and Flagged</option><option value="readStarred">Read and Flagged</option>
+        </select>
+        <button type="submit">Find</button>
+        <details id="advanced">
+          <summary>Field and date range</summary>
+          <select id="scope" aria-label="Search Field">
+            <option value="">From, To, Cc, or Subject</option>
+            <option value="From">From</option><option value="To">To</option>
+            <option value="Cc">Cc</option><option value="Subject">Subject</option><option value="Body">Body</option>
+          </select>
+          <div class="dates"><input type="date" id="since" aria-label="Start date"><span>to</span><input type="date" id="through" aria-label="End date"></div>
+        </details>
+      </form>
+      <div id="batch" hidden>
+        <label><input type="checkbox" id="allRows" aria-label="Select all messages on this page"><span id="batchCount">Select Page</span></label>
+        <button id="batchMore" popovertarget="batchMenu">Mark</button>
+        <button id="batchMove">Move</button>
+        <button id="batchTrash">Trash</button>
+        <div class="menu" id="batchMenu" popover>
+          <button id="batchStar">Flag</button>
+          <button id="batchUnstar">Unflag</button>
+          <button id="batchRead">Mark as Read</button>
+          <button id="batchUnread">Mark as Unread</button>
+          <button id="batchJunk">Move to Junk</button>
+          <button id="batchRestore">Move to Inbox</button>
+        </div>
+      </div>
+      <div class="menu" id="quickMenu" popover></div>
+      <div id="list" aria-live="polite"></div>
+      <footer>
+        <span id="count"></span>
+        <button id="prev" title="Previous Page" aria-label="Previous Page"><svg class="left"><use href="#chev"/></svg></button>
+        <button id="next" title="Next Page" aria-label="Next Page"><svg><use href="#chev"/></svg></button>
+      </footer>
+    </section>
+    <section id="reader">
+      <div id="empty">Select a message</div>
+      <article hidden>
+        <div translate="no" lang="en" class="tools">
+          <button id="back" aria-label="Back"><svg class="left"><use href="#chev"/></svg></button>
+          <button type="button" id="pictureStatus" popovertarget="picturePanel" aria-label="Show missing images" hidden>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 2-2 5 5M16 7v3m0 2v.1"/></svg>
+          </button>
+          <button id="edit" hidden>Use as New Message</button>
+          <button id="reply" title="Reply" aria-label="Reply" hidden><svg><use href="#replyIcon"/></svg></button>
+          <button id="replyAll" title="Reply All" aria-label="Reply All" hidden><svg><use href="#replyAllIcon"/></svg></button>
+          <button id="forward" title="Forward" aria-label="Forward" hidden><svg><use href="#forwardIcon"/></svg></button>
+          <button id="move" title="Move Message" aria-label="Move Message" hidden><svg><use href="#moveIcon"/></svg></button>
+          <button id="trash" title="Delete Message" aria-label="Delete Message" hidden><svg><use href="#binIcon"/></svg></button>
+          <button id="more" title="More Actions" aria-label="More Actions" popovertarget="actions" hidden><svg><use href="#moreIcon"/></svg></button>
+          <div id="actions" class="menu" popover>
+            <div class="menuGroup">
+              <button id="menuReply"><svg><use href="#replyIcon"/></svg><span>Reply</span></button>
+              <button id="menuReplyAll"><svg><use href="#replyAllIcon"/></svg><span>Reply All</span></button>
+              <button id="menuForward"><svg><use href="#forwardIcon"/></svg><span>Forward</span></button>
+            </div>
+            <div class="menuGroup">
+              <button id="flag" aria-keyshortcuts="Control+Shift+L"><svg><use href="#flagIcon"/></svg><span>Flag</span></button>
+              <button id="seen" aria-keyshortcuts="Control+Shift+U"><svg><use href="#mailIcon"/></svg><span>Mark Message as Unread</span></button>
+            </div>
+            <div class="menuGroup">
+              <button id="menuMove"><svg><use href="#moveIcon"/></svg><span>Move Message…</span></button>
+              <button id="archive" aria-keyshortcuts="Control+ArrowDown"><svg><use href="#boxIcon"/></svg><span>Archive Message</span></button>
+              <button id="restore"><svg><use href="#inboxIcon"/></svg><span>Move Message to Inbox</span></button>
+              <button id="junk"><svg><use href="#junkIcon"/></svg><span>Move Message to Junk</span></button>
+            </div>
+            <div class="menuGroup">
+              <button id="headers"><svg><use href="#draftIcon"/></svg><span>Show All Headers</span></button>
+            </div>
+            <div class="menuGroup">
+              <button id="print"><svg><use href="#printIcon"/></svg><span>Print…</span></button>
+              <button id="downloadMail"><svg><use href="#downloadIcon"/></svg><span>Download Message</span></button>
+            </div>
+            <div class="menuGroup">
+              <button id="menuDelete" class="danger"><svg><use href="#binIcon"/></svg><span>Delete Message</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="addressHead" translate="no" lang="en">
+          <span id="initial" aria-hidden="true"></span>
+          <div class="correspondents">
+            <div class="sender"><strong id="name" dir="auto"></strong> <bdi id="from"></bdi><time id="time"></time></div>
+            <div class="recipients" id="recipients"></div>
+          </div>
+        </div>
+        <h2 translate="yes" id="subject" dir="auto"></h2>
+        <pre id="allHeaders" translate="no" hidden></pre>
+        <div translate="no" lang="en" id="downloads"></div>
+        <div translate="no" lang="en" id="picturePanel" popover>
+          <span id="pictureInfo" role="status"></span>
+          <button type="button" id="retryPictures" hidden>Retry</button>
+        </div>
+        <div translate="yes" id="richArea" hidden></div>
+        <p translate="yes" id="body" aria-live="polite" dir="auto"></p>
+        <div translate="no" lang="en" id="clip" hidden>This message is large. Only part of it is shown.</div>
+        <button id="switchView" translate="no" hidden>Show Plain Text</button>
+      </article>
+    </section>
+  </div>
+</main>
+<dialog translate="no" lang="en" id="write" aria-labelledby="writeTitle">
+  <div class="line">
+    <button id="close" aria-label="Close" title="Close">✕</button>
+    <h2 id="writeTitle">New Message</h2>
+    <button class="primary" id="send">Send</button>
+  </div>
+  <div class="line"><label for="to">To</label><input id="to" maxlength="2048" autocomplete="off" spellcheck="false"><button id="expand">Cc / Bcc</button></div>
+  <div class="line" id="ccRow" hidden><label for="cc">Cc</label><input id="cc" maxlength="2048" autocomplete="off"></div>
+  <div class="line" id="bccRow" hidden><label for="bcc">Bcc</label><input id="bcc" maxlength="2048" autocomplete="off"></div>
+  <div id="addressOptions" role="listbox" aria-label="Recent Recipients" hidden></div>
+  <div class="line"><label for="title">Subject</label><input id="title" maxlength="250" autocomplete="off"></div>
+  <div id="typeset" role="group" aria-label="Text Formatting" hidden>
+    <button data-command="bold" aria-label="Bold" title="Bold (Ctrl+B)" aria-keyshortcuts="Control+B"><b>B</b></button>
+    <button data-command="italic" aria-label="Italic" title="Italic (Ctrl+I)" aria-keyshortcuts="Control+I"><i>I</i></button>
+    <button data-command="underline" aria-label="Underline" title="Underline (Ctrl+U)" aria-keyshortcuts="Control+U"><u>U</u></button>
+    <button data-command="removeFormat" title="Clear formatting from the selection">Clear Formatting</button>
+  </div>
+  <textarea id="text" maxlength="125000" aria-label="Body" placeholder="Body" autocomplete="off"></textarea>
+  <div hidden id="styledText" contenteditable="true" role="textbox" aria-label="Body" aria-multiline="true" aria-placeholder="Body"></div>
+  <div id="uploads"></div>
+  <div id="fileSize" aria-live="polite" hidden></div>
+  <div id="status" role="status" hidden></div>
+  <div class="buttons">
+    <input type="file" id="upload" multiple hidden>
+    <button id="formatText" aria-label="Formatting" title="Formatting" aria-controls="typeset" aria-expanded="false">Aa</button>
+    <button id="attach" title="Choose a file, drag it here, or paste a screenshot"><svg viewBox="0 0 24 24"><use href="#paperclip"/></svg>Attach</button>
+    <button id="draft" aria-keyshortcuts="Control+S" title="Save as New Draft (Ctrl+S)">Save as New Draft</button>
+  </div>
+</dialog>
+<dialog id="closeWrite" translate="no" lang="en" aria-labelledby="closeTitle">
+  <h2 id="closeTitle">Save this message as a draft?</h2>
+  <p id="closeInfo">Find the new draft in your iCloud Drafts folder.</p>
+  <div class="buttons">
+    <button id="keepWriting" autofocus>Keep Editing</button>
+    <button class="danger" id="discardWrite">Discard</button>
+    <button class="primary" id="saveWrite">Save Draft</button>
+  </div>
+</dialog>
+<dialog translate="no" lang="en" id="resend" aria-labelledby="resendTitle" aria-describedby="resendInfo">
+  <h2 id="resendTitle">Delivery Unconfirmed</h2>
+  <p id="resendInfo">The recipient may already have this message. Check Sent before sending it again.</p>
+  <div class="buttons"><button id="cancelResend" class="primary" autofocus>Back to Message</button><button id="doResend">Send Again</button></div>
+</dialog>
+<dialog translate="no" lang="en" id="confirmAction" aria-labelledby="actionTitle">
+  <h2 id="actionTitle"></h2>
+  <p id="actionInfo"></p>
+  <div class="buttons"><button id="actionCancel" autofocus>Cancel</button><button id="actionOK"></button></div>
+</dialog>
+<dialog translate="no" lang="en" id="folderDialog" aria-labelledby="folderTitle">
+  <form id="folderForm">
+    <h2 id="folderTitle"></h2>
+    <input id="folderInput" aria-label="Folder Name" placeholder="Folder Name" required maxlength="100" autocomplete="off">
+    <select id="parentFolder" aria-label="Parent Folder"></select>
+    <div class="buttons"><button type="button" id="cancelFolder">Cancel</button><button class="primary">Save</button></div>
+  </form>
+</dialog>
+<dialog translate="no" lang="en" id="choose">
+  <h2>Move to Folder</h2>
+  <select id="dest" aria-label="Destination"></select>
+  <div class="buttons"><button id="cancelMove">Cancel</button><button id="doMove" class="primary">Move</button></div>
+</dialog>
+<dialog translate="no" lang="en" id="updates" aria-labelledby="updateTitle">
+  <div class="updateLine">
+    <div><h2 id="updateTitle">Software Update</h2><div id="updateVersion"></div></div>
+    <img src="icon.svg" alt="" width="38">
+  </div>
+  <label id="autoRow" class="updateLine" hidden>
+    <span>Automatic Updates<small>Update the extension and Windows app together</small></span>
+    <input id="autoUpdates" type="checkbox" role="switch" aria-label="Automatic Updates">
+  </label>
+  <p id="updateMessage" role="status"></p>
+  <div class="updateLine source"><a href="https://github.com/Gagnofish/MAIL/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a><span id="lastCheck"></span></div>
+  <div class="buttons">
+    <button id="finishUpdate">Close</button>
+    <button id="checkNow" class="primary">Check for Updates</button>
+    <button id="installNow" class="primary" hidden>Update Now</button>
+  </div>
+</dialog>
+<dialog translate="no" lang="en" id="confirm">
+  <h2>Sign out of MAIL?</h2>
+  <p>This removes the saved app-specific password from this PC. You’ll need it to sign in again.</p>
+  <p id="forgetError" role="alert"></p>
+  <div class="buttons"><button id="keep">Cancel</button><button id="remove" class="primary">Sign Out</button></div>
+</dialog>
+<div translate="no" lang="en" id="toast" role="status" hidden></div>
+</body>
+</html>
