@@ -7,7 +7,7 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.10.1 --product-version 1.10.1
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.10.2 --product-version 1.10.2
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -33,12 +33,28 @@ ARM64 设备将 GOARCH 设置为 arm64。go-winres 只用于生成信封图标�
 
 运行 `node tools/launch_test.js` 可验证模拟扩展启动、标签页关闭和更新流程。如需复测前端，可在安装 Python Playwright 和 Chromium 后运行 `python tools/browser_test.py`。浏览器请求在本地拦截，使用模拟数据验证回复、二次确认、快速切换、移动、断线恢复和附件大小提示。此测试不需要 iCloud 账号。
 
+## 阅读页回归测试
+
+Windows 托管测试机使用独立 Edge 配置文件和虚构邮箱。在首次启动测试后，`tools/check-reader.cjs` 从固定收藏入口进入本机阅读页，用另一个测试扩展修改正文，并在图片请求被拦截的情况下验证隔离加载与比例。测试还会模拟升级前的旧后台。测试程序不会读取 Windows 凭据。只有带 `reader_smoke` 标签的 Windows 测试构建才包含该入口。
+
+`image_tunnel_windows.go` 在系统返回一个合格的合成 IPv4 地址时检查实际路由、虚拟网卡属性与地址，绑定来源地址和出站网卡。直接输入的保留地址、混合解析结果中的虚拟地址和网关不会进入这个分支。测试覆盖模拟网卡、Windows 本机套接字绑定及普通网卡拒绝路径，真实代理还取决于用户配置。
+
+### 实现参考
+
+| 项目 | 参考内容 |
+| --- | --- |
+| [Mailspring](https://github.com/Foundry376/Mailspring/blob/0c27be2da5cba18e03b258ac399b6a049c0face4/app/internal_packages/message-list/lib/adjust-images.ts#L27-L47) | 区分尺寸单位，限制图片宽度并保留比例 |
+| [Thunderbird Android](https://github.com/thunderbird/thunderbird-android/blob/fb74f0127de26d34b8ce0ea5897ed500ec32c389/legacy/ui/legacy/src/main/java/com/fsck/k9/view/MessageWebView.kt#L35-L79) | 分开处理内嵌资源和网络图片 |
+| [Roundcube](https://github.com/roundcube/roundcubemail/blob/362301fb176b99cdda648626101ef7dba6320a18/program/lib/Roundcube/rcube_washtml.php#L413-L470) | 根据资源用途过滤外部地址 |
+| [Proton Mail](https://github.com/ProtonMail/WebClients/blob/eda401b23cb2edbc4721c9bff401e7960bb36a5b/packages/mail-message/src/helpers/message/trackers.ts#L10-L40) | 跟踪资源与可见图片分开计数 |
+| [Mihomo 地址池](https://github.com/MetaCubeX/mihomo/blob/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0/component/fakeip/pool.go#L169-L189) · [TUN 配置](https://github.com/MetaCubeX/mihomo/blob/d3dadabf36a8bc9b957f3b023e2b41d47cc17cd0/config/config.go#L1690-L1716) · [Wintun](https://github.com/WireGuard/wintun/blob/ec0a6b98456fe1ba52567bb2add4bbf5f64315a1/driver/wintun.inf) | 合成地址分配、预留地址与 Windows 虚拟网卡类型 |
+
 ## 发布新版本
 
-使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.10.1`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
+使用新的版本号更新扩展清单、版本说明和下载链接，提交到 main 后，在该提交上创建并推送对应的正式版本标签，例如 `v1.10.2`。推送到 main 会在临时 Windows 环境测试首次及重复启动，不会创建 Release。
 
 GitHub Actions 会核对标签和扩展版本，运行测试、构建两个 Windows 版本，核对单文件下载与自动更新包中的程序一致并计算 SHA-256。Windows 测试会在临时目录切换到打包的 x64 程序并通过本机管道核对版本。发布任务只读取同一次构建的产物，使用 GitHub 提供的短期令牌创建 Release。不需要在仓库中保存个人令牌或邮箱密码。标签对应的提交发生变化时会中止发布，已有 Release 不会被覆盖。
 
-可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.10.1` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
+可在干净的 Linux 检出目录运行 `python3 tools/release.py v1.10.2` 做本地验证，版本号须与当前提交上的实际标签一致。需要 Go、Git、Node.js 和 Python 3.10 或更新版本。此命令只生成 dist 文件夹中的文件。
 
 如需补齐历史标签对应的空草稿，可以从 main 手动触发 Publish MAIL 并指定已有版本标签。该模式只上传文件，保留草稿状态供核对。对已发布的版本或已有附件的草稿会停止操作。

@@ -41,6 +41,8 @@ def main(tag):
     run("go", "mod", "verify")
     run("go", "test", "-race", "-count=1", "./...")
     run("go", "vet", "./...")
+    if Path("tools/launch_test.js").is_file():
+        run("node", "tools/launch_test.js")
     for script in ("edge/app.js", "edge/open.js"):
         run("node", "--check", script)
     run("go", "run", "github.com/tc-hib/go-winres@v0.3.3", "simply", "--icon", "edge/icon256.png",
@@ -95,10 +97,10 @@ def main(tag):
         return  # Historical draft uploads keep their existing release notes.
     (out / "RELEASE.md").write_text(
         "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
-        "**已有用户**　在 MAIL 右上角点“更新” → “检查更新” → “立即更新”。提示更新完成后，关闭所有 MAIL 标签页，再从原收藏打开。已安装 1.10.1 测试版的用户无需重复安装。\n\n"
-        "- 从原收藏打开后，邮件在本机网页中显示，方便网页翻译扩展读取标题和正文。请勿收藏临时的 127.0.0.1 地址。\n"
-        "- 优化图文邮件的字重、换行和深色模式显示。部分 Google 静态图片和 GitHub 头像因网络或 DNS 加载失败时，MAIL 会尝试通过浏览器的隔离框架加载原图。\n"
-        "- 原收藏、扩展权限和 Windows 登录凭据保持不变。专用密码仍在扩展登录页输入，无需开机自启。\n\n"
+        "**已有用户**　在 MAIL 右上角点“更新” → “检查更新” → “立即更新”。完成后关闭全部 MAIL 标签页，再点原收藏。无需退出账户。\n\n"
+        "- 改善旧版扩展升级后仍以扩展模式打开的问题，恢复本机网页阅读，便于使用网页翻译。\n"
+        "- 识别 Clash、Mihomo 常用的 TUN 虚拟地址，按 Windows 路由和网卡验证结果下载各发件人的正文图片、高清图和背景图。\n"
+        "- 修正百分比宽度图片被压扁的问题，排除外部字体和 1×1 隐藏小图造成的失败提示。\n\n"
         "**隐私提示**　请只允许可信扩展访问本机网页。翻译服务可能收到邮件正文。不同插件对本机网页的支持可能不同。"
         f"[查看翻译和隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#网页翻译)\n\n"
         f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"

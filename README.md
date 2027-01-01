@@ -2,7 +2,7 @@
 
 在 Windows 10 / 11 上用 Microsoft Edge 收发 iCloud 邮件。设置一次后，即使重启电脑，点一下收藏夹里的 **MAIL** 就能打开收件箱。
 
-**正式版 1.10.1**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/SHA256SUMS.txt)
+**正式版 1.10.2**　[MAIL.exe · Intel / AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.10.2/MAIL.exe) · [MAIL-arm64.exe · ARM64](https://github.com/Gagnofish/MAIL/releases/download/v1.10.2/MAIL-arm64.exe) · [首次设置](#安装) · [已有用户](#更新) · [SHA-256 校验](https://github.com/Gagnofish/MAIL/releases/download/v1.10.2/SHA256SUMS.txt)
 
 ![MAIL 浅色模式，左侧是收件箱，右侧显示带有雪山、帆船插画的图文邮件](docs/screenshots/inbox.png)
 
@@ -14,7 +14,7 @@
 
 ## 安装
 
-**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.1/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。使用 1.6 或更新收藏夹版的用户可以直接在 MAIL 内[更新](#更新)。
+**只下载一个 EXE 文件。** 大多数电脑选 [MAIL.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.2/MAIL.exe)，搭载 Snapdragon 等 ARM 处理器的电脑选 [MAIL-arm64.exe](https://github.com/Gagnofish/MAIL/releases/download/v1.10.2/MAIL-arm64.exe)。无需解压、运行脚本或拖动文件夹。使用 1.6 或更新收藏夹版的用户可以直接在 MAIL 内[更新](#更新)。
 
 1. 双击下载的程序。首次设置会在当前 Windows 用户下准备本机程序和扩展，**把目录写入剪贴板**，并打开 Edge 扩展页。这会替换原来复制的内容。
 2. 开启“开发人员模式”，点“加载解压缩的扩展”。在弹窗底部的“文件夹”框按 **Ctrl+V**，点“选择文件夹”。首次加载需要你在 Edge 确认。
@@ -62,6 +62,8 @@ MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。�
 2. 普通图文邮件会在隔离框架里解析排版，随后在阅读页重建文字、链接和图片。原始脚本、样式表、表单和事件不会复制到阅读页。异常或复杂的排版会保留隔离视图。若插件只翻译标题，点“•••”里的“显示纯文本”后再翻译。
 3. 需要保留原来的扩展阅读模式时，可以打开 chrome-extension://agcnhjkkojeofegngaamdoppigaopkae/index.html#private 。此入口不启动本机网页，不支持其他扩展的网页翻译。
 
+如果更新后第一次打开时 Edge 仍在运行旧的扩展后台，MAIL 会尝试恢复网页阅读。若仍看到扩展模式提示，请保存草稿并关闭全部 MAIL 标签页，在 `edge://extensions` 找到 MAIL，点一次“重新加载”，再点原收藏。不要点“退出”。
+
 ## 收件与阅读
 
 - 点“收件箱”旁的箭头切换文件夹。只列出服务器返回的可选文件夹。放大镜可按发件人、收件人、抄送地址或主题搜索，也能筛选未读和已标记邮件。手动刷新、加星标和更改已读状态时，当前正文和阅读位置会保留。移动、归档或移到废纸篓后，MAIL 会在 iCloud 确认后移除对应行。还有下一页时，会在后台补齐列表。
@@ -99,6 +101,8 @@ MAIL 是独立的非官方客户端，直接连接 Apple 的邮件服务器。�
 
 - 正文会先显示已经收到的内容。加载不成功时，点“回复”旁的图片图标可查看原因。临时网络问题可以点“重试”补载缺少的图片，不会重新打开邮件或重置已读标记。图片链接过期、需要登录、服务器拒绝访问时，MAIL 无法替发件人恢复原图。单封邮件最多自动请求 96 个不同地址，图文视图中本机程序传入的图片合计最多 32 MiB。
 - 图片下载会读取 Windows 当前用户启用的手动代理、例外地址及显式配置的 HTTP 或 HTTPS 自动代理脚本（PAC）。匹配脚本时只提供图片服务器地址，不附带具体路径或参数。设置了 HTTPS_PROXY 时优先采用该环境变量和 NO_PROXY 规则。本机下载不使用仅在浏览器扩展内配置的代理。若提示没有可用的公网地址，请检查 Windows 的网络与代理设置。MAIL 不会为加载邮件图片直接连接局域网或回环地址。程序不会修改系统代理或连接公共图片中转服务。此设置不影响收发邮件。
+- **使用 Clash 或 Mihomo 的 TUN 模式**时，图片域名可能解析到临时分配的虚拟地址。MAIL 可识别常用的 198.18.0.0/15 地址范围，验证 Windows 路由后，通过对应虚拟网卡下载图片并核对原域名的 HTTPS 证书。这个处理适用于所有发件人的正文图片、背景图和高清图。虚拟网卡未运行、自定义地址范围不匹配时，可在代理软件中确认系统代理是否可用。无需关闭 TUN，也不要关闭防火墙。
+- 图片随阅读栏宽度等比缩放。外部字体和明确标成 1×1 像素的外部小图不参与加载或失败计数。其他可见图片仍可能用于跟踪打开时间。
 - 本机网页遇到 DNS 或连接失败时，可对指定 Google 静态图片和 GitHub 头像尝试浏览器加载。通过无凭据的隔离框架请求原图，不携带原浏览器 Cookie 或邮件地址作为来源。其他来源继续使用本机下载规则。网络仍无法连接、链接失效或地址不符合规则时，图片可能继续缺失。
 - GitHub 版本不附带第三方图片缓存。首次打开邮件时，外部图片通过网络加载。
 
