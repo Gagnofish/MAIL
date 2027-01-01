@@ -31,10 +31,11 @@ type picture struct {
 type source struct{ key, address string }
 
 type renderer struct {
-	v     *view
-	parts map[string]*picture
-	known map[string]string
-	base  *url.URL
+	v         *view
+	parts     map[string]*picture
+	locations map[string]*picture
+	known     map[string]string
+	base      *url.URL
 }
 
 func pictureType(b []byte) string {
@@ -77,6 +78,34 @@ func webAddress(s string, base *url.URL) string {
 	return u.String()
 }
 
+// Content-Location in multipart/related and the HTML reference can use
+// different relative forms of one address. Only resolve against the
+// message's own base, never guess by filename or contact the origin.
+func (r *renderer) indexLocations() {
+	if r.base == nil || len(r.parts) == 0 {
+		return
+	}
+	r.locations = make(map[string]*picture)
+	for name, pic := range r.parts {
+		if addr := webAddress(name, r.base); addr != "" {
+			key := partID(addr)
+			if prior, ok := r.locations[key]; ok && prior != pic {
+				r.locations[key] = nil // Ambiguous aliases cannot substitute for an exact part.
+			} else {
+				r.locations[key] = pic
+			}
+		}
+	}
+}
+
+func (r *renderer) inline(pic *picture) string {
+	if pic.Key == "" {
+		pic.Key = "mailasset-" + r.v.Ticket + "-i" + strconv.Itoa(len(r.v.Images))
+		r.v.Images = append(r.v.Images, *pic)
+	}
+	return pic.Key
+}
+
 func (r *renderer) image(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -96,12 +125,10 @@ func (r *renderer) image(raw string) string {
 	if cid {
 		id = raw[4:]
 	}
-	if p := r.parts[partID(id)]; p != nil {
-		if p.Key == "" {
-			p.Key = "mailasset-" + r.v.Ticket + "-i" + strconv.Itoa(len(r.v.Images))
-			r.v.Images = append(r.v.Images, *p)
+	if len(r.parts) > 0 {
+		if p := r.parts[partID(id)]; p != nil {
+			return r.inline(p)
 		}
-		return p.Key
 	}
 	if cid {
 		return ""
@@ -109,6 +136,15 @@ func (r *renderer) image(raw string) string {
 	remote := webAddress(raw, r.base)
 	if remote == "" {
 		return ""
+	}
+	if len(r.parts) > 0 {
+		key := partID(remote)
+		if p := r.parts[key]; p != nil {
+			return r.inline(p)
+		}
+		if p := r.locations[key]; p != nil {
+			return r.inline(p)
+		}
 	}
 	if prior := r.known[remote]; prior != "" {
 		return prior
@@ -128,46 +164,40 @@ func (r *renderer) image(raw string) string {
 }
 
 var dataImage = regexp.MustCompile(`(?i)^data:image/(png|gif|jpeg|jpg|webp|avif|bmp|x-icon);base64,[a-z0-9+/=\r\n]+$`)
-var cssImage = regexp.MustCompile(`(?i)url\(\s*(?:"[^"]*"|'[^']*'|[^()"'\s]*)\s*\)`)
 
-// Only queue artwork. Remote font files are neither pictures nor usable
-// under the mail frame's font policy, including URLs without extensions.
-var fontFaceRule = regexp.MustCompile(`(?is)@font-face\s*\{[^{}]*\}`)
-var fontFile = regexp.MustCompile(`(?i)[.](?:woff2?|ttf|otf|eot)(?:[?#]|$)`)
-
-func (r *renderer) css(value string) string {
-	value = fontFaceRule.ReplaceAllString(value, " ")
-	// The frame policy also denies all network loads, including @import,
-	// external fonts and CSS forms that are not recognized here.
-	return cssImage.ReplaceAllStringFunc(value, func(token string) string {
-		raw := strings.Trim(strings.TrimSpace(token[4:len(token)-1]), "'\"")
-		if strings.HasPrefix(raw, "#") {
-			return token
-		}
-		if fontFile.MatchString(raw) {
-			return "none"
-		}
-		pic := r.image(raw)
-		if pic == "" {
-			return "none"
-		}
-		return `url("` + pic + `")`
-	})
-}
+var srcDescriptor = regexp.MustCompile(`^(?:[1-9][0-9]*w|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)x)$`)
 
 func (r *renderer) srcset(value string) string {
+	const spaces = " \t\r\n\f"
 	var result []string
-	if strings.Contains(strings.ToLower(value), "data:") {
-		return ""
-	}
-	for _, v := range strings.Split(value, ",") {
-		fields := strings.Fields(v)
-		if len(fields) == 0 || len(fields) > 2 {
-			continue
+	// The URL token ends at whitespace, not at the first comma. CDNs use
+	// commas in transform paths and base64 images contain a comma too.
+	for {
+		value = strings.TrimLeft(value, spaces+",")
+		if value == "" {
+			break
 		}
-		fields[0] = r.image(fields[0])
-		if fields[0] != "" {
-			result = append(result, strings.Join(fields, " "))
+		end := strings.IndexAny(value, spaces)
+		if end < 0 {
+			end = len(value)
+		}
+		raw := value[:end]
+		value = value[end:]
+		var descriptor string
+		if strings.HasSuffix(raw, ",") {
+			raw = strings.TrimRight(raw, ",")
+		} else {
+			descriptor, value, _ = strings.Cut(value, ",")
+			descriptor = strings.Trim(descriptor, spaces)
+			if descriptor != "" && !srcDescriptor.MatchString(descriptor) {
+				continue
+			}
+		}
+		if key := r.image(raw); key != "" {
+			if descriptor != "" {
+				key += " " + descriptor
+			}
+			result = append(result, key)
 		}
 	}
 	return strings.Join(result, ", ")
@@ -187,7 +217,7 @@ var safeTags = words(`html head body style article section header footer main di
     address aside bdi bdo cite abbr dfn font mark q time ul ol li dl dt dd ruby rt rp`)
 var discardTree = words(`script noscript meta title link base iframe frame frameset embed object applet
     textarea input select option button dialog template canvas audio video track svg math portal plaintext xmp`)
-var safeAttrs = words(`id class width height align valign bgcolor color size face border cellspacing cellpadding
+var safeAttrs = words(`id class width height align valign bgcolor color size face border bordercolor cellspacing cellpadding
     dir lang title role alt aria-label colspan rowspan span nowrap headers scope hspace vspace
     leftmargin topmargin marginwidth marginheight text link vlink alink clear media sizes`)
 
@@ -258,6 +288,29 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 				continue
 			}
 			switch attr.Key {
+			case "hidden", "nowrap", "reversed":
+				// Boolean HTML attributes are commonly written without a
+				// value. Keep their effect, but no sender-supplied payload.
+				if attr.Key == "reversed" && n.Data != "ol" {
+					continue
+				}
+				attr.Val = attr.Key
+			case "rules", "frame":
+				if n.Data != "table" {
+					continue
+				}
+			case "type":
+				if n.Data != "ol" && n.Data != "ul" && n.Data != "li" {
+					continue
+				}
+			case "start":
+				if n.Data != "ol" {
+					continue
+				}
+			case "value":
+				if n.Data != "li" {
+					continue
+				}
 			case "style":
 				attr.Val = r.css(attr.Val)
 			case "background":
@@ -298,7 +351,7 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 	}
 }
 
-const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%;object-fit:contain}img[src*="#mailasset-"]:not([srcset]:not([srcset=""])):not(picture img){display:none!important}</style>`
+const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%;object-fit:contain}:where(img[data-mail-scale]){height:auto;aspect-ratio:var(--mail-ratio)}img[src*="#mailasset-"]:not([data-mail-scale]):not([srcset]:not([srcset=""])):not(picture img){display:none!important}</style>`
 
 func renderMail(body, location string, parts map[string]*picture) *view {
 	if body == "" {
@@ -326,6 +379,7 @@ func renderMail(body, location string, parts map[string]*picture) *view {
 			break
 		}
 	}
+	r.indexLocations()
 	out := &html.Node{Type: html.DocumentNode}
 	for n := doc.FirstChild; n != nil; n = n.NextSibling {
 		r.copyNode(out, n)

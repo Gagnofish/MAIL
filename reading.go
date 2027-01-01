@@ -23,13 +23,14 @@ const (
 )
 
 type cachedLetter struct {
-	ready *preparedLetter
-	claim *imapTask
-	parts []sectionPart
-	uid   uint32
-	raw   []byte
-	seen  bool
-	until time.Time
+	ready    *preparedLetter
+	claim    *imapTask
+	parts    []sectionPart
+	uid      uint32
+	raw      []byte
+	seen     bool
+	previous bool
+	until    time.Time
 }
 type summaryPage struct {
 	partial       bool
@@ -71,6 +72,9 @@ func (c *readingCache) remember(b cachedLetter) {
 	size := len(b.raw)
 	next := []cachedLetter{b}
 	for _, old := range c.entries {
+		if b.previous && old.previous {
+			continue
+		}
 		if old.uid != b.uid && now.Before(old.until) && size+len(old.raw) <= bodyBudget && len(next) < 30 {
 			next = append(next, old)
 			size += len(old.raw)
@@ -140,6 +144,7 @@ func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, err
 // in the background. Later IMAP commands wait for the previous response
 // to avoid overlapping FETCH sets, but the UI and image requests needn't.
 type imapTask struct {
+	seenUID uint32
 	elapsed time.Duration
 	done    chan struct{}
 	err     error
@@ -167,7 +172,9 @@ func (m *mailbox) readyToRead(uid uint32) bool {
 	}
 	if m.warmed != nil && slices.Contains(m.warming, imap.UID(uid)) {
 		for b := range m.warmed {
-			m.cache.remember(b)
+			if m.cache.find(b.uid) == nil {
+				m.cache.remember(b)
+			}
 			if b.uid == uid {
 				return m.cache.find(uid) != nil
 			}
@@ -185,15 +192,21 @@ func (m *mailbox) finishDiscovery() {
 	}
 }
 func (m *mailbox) finish() {
+	m.finishTransfers()
+	for _, task := range m.acknowledgements {
+		<-task.done
+	}
+	m.reconcileSeen()
+}
+
+func (m *mailbox) finishTransfers() {
 	m.finishClick()
 	m.finishDiscovery()
 	m.finishStructures()
 	if m.pending != nil {
 		<-m.pending.done
 		if m.warmed != nil {
-			for b := range m.warmed {
-				m.cache.remember(b)
-			}
+			m.drainWarm()
 			m.warmed = nil
 			m.warming = nil
 			m.warmSignals = nil
@@ -209,17 +222,38 @@ func (m *mailbox) finish() {
 			m.afterTask = nil
 		}
 	}
-	for _, task := range m.acknowledgements {
-		<-task.done
-	}
-	m.acknowledgements = nil
+}
+
+// A pending UID STORE must not delay a PEEK for another UID. Retain
+// unfinished receipts and keep their optimistic flag until the tag arrives.
+func (m *mailbox) reconcileSeen() {
+	m.acknowledgements = slices.DeleteFunc(m.acknowledgements, func(task *imapTask) bool {
+		if !completed(task.done) {
+			return false
+		}
+		// An entry may have been evicted by a later prefetch. The list
+		// still needs a failed optimistic update rolled back.
+		if task.seenUID != 0 && m.cache.find(task.seenUID) == nil {
+			m.cache.updateFlag(task.seenUID, "read", task.err == nil)
+		}
+		return true
+	})
 	for i := range m.cache.entries {
 		b := &m.cache.entries[i]
-		if b.claim != nil {
+		if b.claim != nil && completed(b.claim.done) {
 			b.reconcile()
 			m.cache.updateFlag(b.uid, "read", b.seen)
 		}
 	}
+}
+
+func (m *mailbox) seenWait(uid uint32) <-chan struct{} {
+	for _, task := range m.acknowledgements {
+		if (task.seenUID == 0 || task.seenUID == uid) && !completed(task.done) {
+			return task.done
+		}
+	}
+	return nil
 }
 func (b *cachedLetter) reconcile() {
 	if b.claim == nil {
@@ -248,7 +282,7 @@ func (m *mailbox) hintFrom(q request, source *mailbox) response {
 	if len(q.UIDs) > 5 {
 		return response{}
 	}
-	if !m.idle() {
+	if source == nil || !m.readyForBodies() {
 		return response{Warning: "busy"}
 	}
 	rows := []summary{{UID: q.UID, size: m.cache.sizes[q.UID]}}
@@ -257,55 +291,50 @@ func (m *mailbox) hintFrom(q request, source *mailbox) response {
 			rows = append(rows, summary{UID: uid, size: m.cache.sizes[uid]})
 		}
 	}
-	m.warmFrom(source, rows, 256<<10)
+	m.warmBatch(source, rows, 256<<10, true, nil)
 	return response{}
 }
 
 func (m *mailbox) idle() bool {
+	return m.readyForBodies() && len(m.acknowledgements) == 0
+}
+
+func (m *mailbox) readyForBodies() bool {
 	if m.direct != nil && !completed(m.direct.task.done) {
 		return false
 	}
 	if !m.startupReady() {
 		return false
 	}
-	if m.pending != nil {
-		select {
-		case <-m.pending.done:
-		default:
-			return false
-		}
+	if m.pending != nil && !completed(m.pending.done) {
+		return false
 	}
-	for _, task := range m.acknowledgements {
-		select {
-		case <-task.done:
-		default:
-			return false
-		}
-	}
-	m.finish()
-	return true
+	m.finishTransfers()
+	m.reconcileSeen()
+	return len(m.acknowledgements) < 16
 }
 
 func (m *mailbox) warm(rows []summary) {
-	m.warmBodies(rows, warmLimit)
-}
-
-func (m *mailbox) warmBodies(rows []summary, limit int64) {
-	m.warmFrom(m, rows, limit)
+	m.warmBatch(m, rows, warmLimit, true, nil)
 }
 
 func (m *mailbox) warmFrom(source *mailbox, rows []summary, limit int64) {
-	m.warmBatch(source, rows, limit, false)
+	m.warmBatch(source, rows, limit, false, nil)
 }
 
-func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool) {
+// Only startup needs MIME trees. Create all slots before starting either
+// collector. Each collector owns disjoint UIDs, and the mailbox owner reads
+// them only after both commands complete. No body bytes live in these slots.
+type warmTrees map[imap.UID]*imapclient.FetchMessageBuffer
+
+func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool, trees warmTrees) {
 	var ids []imap.UID
 	var total int64
 	for _, row := range rows {
 		if len(ids) >= warmCount {
 			break
 		}
-		if row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
+		if row.UID == 0 || row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil || m.seenWait(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
 			continue
 		}
 		ids = append(ids, imap.UID(row.UID))
@@ -318,6 +347,9 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 	signals := make(map[uint32]chan struct{}, len(ids))
 	for _, id := range ids {
 		signals[uint32(id)] = make(chan struct{})
+		if trees != nil {
+			trees[id] = &imapclient.FetchMessageBuffer{UID: id}
+		}
 	}
 	m.warmSignals = signals
 	// One slot per requested UID. The collector must always be able to
@@ -330,18 +362,18 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 	// neither a large first literal nor an out-of-order reply can block
 	// the other. Their UID sets and signal channels are disjoint.
 	var first *imapTask
-	if prioritize && len(ids) > 1 {
-		cmd := source.fetchBodies(imap.UIDSetNum(ids[0]), limit)
-		first = source.background(func() error { return collectWarm(cmd, ids[:1], limit, results, signals) })
+	if prioritize && ids[0] != slices.Min(ids) {
+		cmd := source.fetchBodyGroup(imap.UIDSetNum(ids[0]), limit, trees != nil)
+		first = source.background(func() error { return collectWarm(cmd, ids[:1], limit, results, signals, trees) })
 	}
 	rest := ids
 	if first != nil {
 		rest = ids[1:]
 	}
-	cmd := source.fetchBodies(imap.UIDSetNum(rest...), limit)
+	cmd := source.fetchBodyGroup(imap.UIDSetNum(rest...), limit, trees != nil)
 	m.pending = source.background(func() error {
 		defer close(results)
-		err := collectWarm(cmd, rest, limit, results, signals)
+		err := collectWarm(cmd, rest, limit, results, signals, trees)
 		if first != nil {
 			<-first.done
 			if err == nil {
@@ -352,7 +384,7 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 	})
 }
 
-func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, results chan<- cachedLetter, signals map[uint32]chan struct{}) error {
+func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, results chan<- cachedLetter, signals map[uint32]chan struct{}, trees warmTrees) error {
 	defer cmd.Close()
 	seen := make(map[imap.UID]bool)
 	var recent []cachedLetter
@@ -361,7 +393,13 @@ func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, resu
 		if err != nil {
 			return err
 		}
-		if seen[item.UID] || !slices.Contains(ids, item.UID) || len(item.BodySection) == 0 {
+		if seen[item.UID] || !slices.Contains(ids, item.UID) {
+			continue
+		}
+		if slot := trees[item.UID]; slot != nil {
+			slot.BodyStructure = item.BodyStructure
+		}
+		if len(item.BodySection) == 0 {
 			continue
 		}
 		data := item.BodySection[0].Bytes
@@ -384,8 +422,16 @@ func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, resu
 }
 
 func (m *mailbox) fetchBodies(ids imap.UIDSet, limit int64) *imapclient.FetchCommand {
+	return m.fetchBodyGroup(ids, limit, false)
+}
+
+func (m *mailbox) fetchBodyGroup(ids imap.UIDSet, limit int64, withTree bool) *imapclient.FetchCommand {
 	part := &imap.FetchItemBodySection{Peek: true, Partial: &imap.SectionPartial{Size: limit}}
-	return m.c.Fetch(ids, &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{part}})
+	opt := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: true, BodySection: []*imap.FetchItemBodySection{part}}
+	if withTree {
+		opt.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
+	}
+	return m.c.Fetch(ids, opt)
 }
 
 func (m *mailbox) read(q request, readOnly bool) (response, error) {
@@ -482,6 +528,7 @@ func (m *mailbox) present(b *cachedLetter, q request, clipped, readOnly bool) re
 	if q.Op != "read" || r.Error != "" {
 		return r
 	}
+	b.previous = false
 	if b.claim != nil {
 		b.reconcile()
 		if b.claim == nil {
@@ -522,6 +569,7 @@ func (m *mailbox) present(b *cachedLetter, q request, clipped, readOnly bool) re
 	}
 	m.cache.updateFlag(b.uid, "read", true)
 	b.claim = r.syncSeen
+	r.syncSeen.seenUID = b.uid
 	m.acknowledgements = append(m.acknowledgements, r.syncSeen)
 	return r
 }

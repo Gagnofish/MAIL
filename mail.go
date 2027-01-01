@@ -108,7 +108,9 @@ func (m *mailbox) query(q request) (response, error) {
 		// Disjoint UID FETCH commands can be pipelined. Never overlap with a
 		// sequence-number FETCH or another FETCH for the same message.
 		_, inHead := m.cache.page.rows[q.UID]
-		if m.direct == nil && (m.tail == nil || inHead) && !m.structureBusy(q.UID) && (m.pending == nil || (m.warmed != nil && !slices.Contains(m.warming, imap.UID(q.UID)))) && len(m.acknowledgements) < 16 {
+		if m.direct == nil && (m.tail == nil || inHead) && !m.structureBusy(q.UID) &&
+			(m.pending == nil || (m.warmed != nil && !slices.Contains(m.warming, imap.UID(q.UID)))) &&
+			len(m.acknowledgements) < 16 && m.seenWait(q.UID) == nil {
 			stop := time.AfterFunc(timeout, func() { m.conn.Close() })
 			defer stop.Stop()
 			return m.read(q, m.cache.readOnly)
@@ -367,7 +369,7 @@ func (m *mailbox) activate(rows []summary, fresh bool) {
 	m.activateRows(rows, fresh, false)
 }
 
-func (m *mailbox) activateRows(rows []summary, fresh, first bool) {
+func (m *mailbox) activateRows(rows []summary, fresh, first bool) warmTrees {
 	if m.cache.aheadOffset != m.cache.page.offset || fresh {
 		m.cache.tried = nil
 		m.cache.aheadCount = 0
@@ -389,11 +391,13 @@ func (m *mailbox) activateRows(rows []summary, fresh, first bool) {
 		if first {
 			// An ascending response must not put older bodies before the
 			// newest message, even on a short or already completed page.
-			m.warmBatch(m, rows[:min(len(rows), 3)], warmLimit, true)
-		} else {
-			m.warm(rows)
+			trees := make(warmTrees)
+			m.warmBatch(m, rows[:min(len(rows), 3)], warmLimit, true, trees)
+			return trees
 		}
+		m.warm(rows)
 	}
+	return nil
 }
 
 func short(s string, n int) string {

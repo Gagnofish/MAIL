@@ -70,8 +70,8 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	}
 	r := m.listResponse(box, total)
 	r.Messages = slices.Clone(m.cache.page.messages)
-	m.activateRows(r.Messages, true, true)
-	m.startStructures(rows)
+	trees := m.activateRows(r.Messages, true, true)
+	m.startStructures(rows, trees)
 	r.Partial = !ready || m.cache.page.partial || len(m.cache.structures) != 0
 	return r, nil
 }
@@ -137,16 +137,16 @@ func (m *mailbox) expand(q request) response {
 	return response{Warning: "refresh"}
 }
 
-// The first PEEK has already been sent. The other UIDs can fetch their
-// MIME trees immediately. For the same UID wait only for its PEEK tag,
-// since two overlapping FETCH commands have ambiguous untagged replies.
+// The first PEEK asks for its own MIME trees in the same command. Other
+// UIDs can be fetched immediately. Retry missing trees only once both
+// PEEK commands have finished, so FETCH responses are never ambiguous.
 type structureBatch struct {
 	ids   imap.UIDSet
 	task  *imapTask
 	items []*imapclient.FetchMessageBuffer
 }
 
-func (m *mailbox) startStructures(rows []summary) {
+func (m *mailbox) startStructures(rows []summary, trees warmTrees) {
 	var cold, warming imap.UIDSet
 	for _, row := range rows {
 		if row.parts != nil {
@@ -167,11 +167,26 @@ func (m *mailbox) startStructures(rows []summary) {
 		b.task = m.background(func() error {
 			if after != nil {
 				<-after.done
+				var missing imap.UIDSet
+				uids, _ := ids.Nums()
+				for _, uid := range uids {
+					if item := trees[uid]; after.err == nil && item != nil && item.BodyStructure != nil {
+						b.items = append(b.items, item)
+					} else {
+						missing.AddNum(uid)
+					}
+				}
+				if len(missing) == 0 {
+					return nil
+				}
+				ids = missing
 			}
-			var err error
-			b.items, err = m.c.Fetch(ids, &imap.FetchOptions{
+			items, err := m.c.Fetch(ids, &imap.FetchOptions{
 				UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
 			}).Collect()
+			if err == nil {
+				b.items = append(b.items, items...)
+			}
 			return err
 		})
 		m.cache.structures = append(m.cache.structures, b)
@@ -214,11 +229,9 @@ func (m *mailbox) mergeStructures() {
 		if !completed(b.task.done) {
 			return false
 		}
-		if b.task.err == nil {
-			for _, item := range b.items {
-				if b.ids.Contains(item.UID) {
-					m.cache.setStructure(uint32(item.UID), item.BodyStructure)
-				}
+		for _, item := range b.items {
+			if b.ids.Contains(item.UID) {
+				m.cache.setStructure(uint32(item.UID), item.BodyStructure)
 			}
 		}
 		return true
@@ -240,7 +253,7 @@ func (m *mailbox) aheadFrom(q request, source *mailbox) response {
 	if q.Validity == 0 || m.cache.validity != q.Validity || q.Folder != m.cache.folder || !m.cacheableFolder(q.Folder) {
 		return response{}
 	}
-	if !m.idle() {
+	if source == nil || !m.readyForBodies() {
 		return response{Warning: "busy"}
 	}
 	p := m.cache.page
@@ -258,7 +271,7 @@ func (m *mailbox) aheadFrom(q request, source *mailbox) response {
 	var group []summary
 	var size int64
 	for _, r := range p.messages {
-		if m.cache.tried[r.UID] || r.size <= 0 || r.size > 256<<10 || m.cache.find(r.UID) != nil {
+		if m.cache.tried[r.UID] || r.size <= 0 || r.size > 256<<10 || m.cache.find(r.UID) != nil || m.seenWait(r.UID) != nil {
 			continue
 		}
 		if size+r.size > warmBudget || m.cache.aheadCount+r.size > aheadBudget {

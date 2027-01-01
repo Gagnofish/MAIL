@@ -124,7 +124,9 @@ func (a *app) prefetchSource(m *mailbox, c credential, q request) *mailbox {
 	if spare := a.reads.ready(m); spare != nil {
 		if spare.direct != nil {
 			if !completed(spare.direct.task.done) {
-				return m
+				// A previous hint can arrive after its click. Do not
+				// duplicate a foreground download on the primary.
+				return nil
 			}
 			spare.finishClick()
 		}

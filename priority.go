@@ -38,6 +38,25 @@ func (m *mailbox) finishClick() {
 	}
 }
 
+// A rapid switch can leave a completed PEEK just as the next click starts.
+// Reuse at most one such small body, only on the primary connection whose
+// SELECT cannot change while direct is outstanding. Never publish a view,
+// replace a more recent entry, or let old flags override the current list.
+func (m *mailbox) keepPrevious(job *clickJob) {
+	if job.task.err != nil || job.clipped || job.letter == nil || !m.cacheableFolder(m.cache.folder) {
+		return
+	}
+	b := *job.letter
+	row, visible := m.cache.page.rows[job.uid]
+	if !visible || b.uid != job.uid || len(b.parts) != 0 || len(b.raw) == 0 || len(b.raw) > warmLimit ||
+		row.size != int64(len(b.raw)) || row.Unread == b.seen || m.seenWait(b.uid) != nil || m.cache.find(b.uid) != nil {
+		return
+	}
+	b.previous = true
+	b.until = job.started.Add(keepFor)
+	m.cache.remember(b)
+}
+
 // Use a private snapshot of the structure plan. Collectors cannot change
 // the selected folder's metadata, cache, image grants or Seen flags.
 func (m *mailbox) startClick(uid uint32, size int64, parts []sectionPart) *clickJob {
@@ -159,7 +178,11 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 
 		// Joined reads wait only for their own literal, not the last UID.
 		var first, second <-chan struct{}
-		if signal := m.warmSignals[q.UID]; signal != nil && m.pending != nil && !completed(m.pending.done) {
+		if receipt := m.seenWait(q.UID); receipt != nil {
+			// Cache eviction must not race a fresh FETCH against this
+			// message's own pending flag change.
+			first = receipt
+		} else if signal := m.warmSignals[q.UID]; signal != nil && m.pending != nil && !completed(m.pending.done) {
 			first, second = signal, m.pending.done
 		} else {
 			m.drainWarm()
@@ -177,6 +200,9 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 					break
 				}
 				if completed(conn.direct.task.done) {
+					if conn == m && conn.direct.uid != q.UID {
+						m.keepPrevious(conn.direct)
+					}
 					conn.finishClick()
 				}
 			}

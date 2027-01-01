@@ -160,6 +160,8 @@ article{margin:auto;max-width:850px;overflow-wrap:anywhere}
 .recipients,.sender time,#from{font-size:13px;color:var(--muted)}
 .recipients{margin-top:5px}
 #body{white-space:pre-wrap;unicode-bidi:plaintext;padding-top:23px;margin-top:21px;border-top:1px solid var(--line);font-size:16px;line-height:1.8}
+#body>.textSlice{display:inline-block;width:100%;vertical-align:top;unicode-bidi:plaintext}
+@media print{#body>.textSlice{display:inline;content-visibility:visible!important}}
 dialog{width:min(370px,94vw);padding:24px;box-shadow:0 12px 50px #0002}
 dialog::backdrop{background:#0004}
 dialog p,dialog select{margin-top:15px}
@@ -260,6 +262,9 @@ body:has(#auth[open]) .panel{visibility:hidden}
 
 #bookmarkHint,#saveFavorite p{margin:0 0 16px;color:var(--muted);line-height:1.65}
 #richArea{position:relative}
+#richArea>iframe{color-scheme:light dark}
+/* Keep the same backing canvas as the isolated reader under translucent layers. */
+#richArea:has(>.letterPage:not(.simple)){background-color:white;background-clip:content-box}
 #richArea .letterSource{position:absolute;top:19px;left:0;height:1px;opacity:0;pointer-events:none}
 .letterPage{display:flow-root;contain:layout paint style;isolation:isolate;overflow:auto;color-scheme:light;background:#fff;color:#191919}
 .letterPage .letterNode{all:revert}

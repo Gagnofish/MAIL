@@ -897,6 +897,7 @@ function resetView() {
     // Native messaging doesn't propagate AbortSignal to the host.
     if (extension && v.busy) api("cancelPictures",{...v.key,ticket:v.ticket}).catch(()=>{});
     v.observer.disconnect();
+    v.styles?.remove();
     v.sourceWatch?.disconnect();
     cancelAnimationFrame(v.animation);
     for (const url of v.blobs.values()) URL.revokeObjectURL(url);
@@ -927,12 +928,14 @@ function fitNow(v) {
   if (!f.clientWidth) return;
   v.width=f.clientWidth;
   if (v.surface) {
-    const resized=v.layoutWidth!==f.clientWidth;
+    const resized=v.layoutWidth!==f.clientWidth || v.themeDirty;
+    v.themeDirty=false;
     v.layoutWidth=f.clientWidth;
     try {
       if (resized || v.artDirty) v.syncStyles(!resized);
       v.artDirty=false;
     } catch {
+      v.styles?.remove();
       v.surface.remove();
       v.surface=null;
       v.frame.classList.remove("letterSource");
@@ -941,7 +944,7 @@ function fitNow(v) {
       fitLetter(v);
       return;
     }
-    v.surface.style.zoom="1";
+    if (v.surface.style.zoom!=="1") v.surface.style.zoom="1";
     const natural=v.surface.scrollWidth;
     if (natural>f.clientWidth+1) v.surface.style.zoom=String(Math.max(.4,f.clientWidth/natural));
     return;
@@ -956,6 +959,13 @@ function fitNow(v) {
   }
   f.style.height = Math.min(100000,Math.max(32,root.scrollHeight + 2)) + "px";
   f.style.visibility="";
+}
+for (const query of ["(prefers-color-scheme: dark)","(forced-colors: active)"]) {
+  matchMedia(query).addEventListener("change",()=>{
+    if (!currentView) return;
+    currentView.themeDirty=true;
+    fitLetter(currentView);
+  });
 }
 // Keep the body in the same frame when images arrive. A one-pixel opaque
 // fallback with a percentage width can otherwise expand to a huge square.
@@ -975,18 +985,27 @@ function addPicture(v,pic) {
 function resolvePictures(v,template) {
   return template.replace(assetTag,key => v.blobs.get(key) || pendingPixel+key);
 }
+// A fixed HTML height otherwise survives max-width and leaves a large
+// gap on phones. Use only explicit pixel pairs. The zero-specificity rule
+// in the frame lets responsive styles and deliberate crops take precedence.
+function sizeArtwork(doc) {
+  for (const img of doc.querySelectorAll("img[width][height]")) {
+    const [w,h]=["width","height"].map(attr=>img.getAttribute(attr).trim());
+    if (!/^[1-9]\d{0,4}$/.test(w) || !/^[1-9]\d{0,4}$/.test(h) ||
+        +w>12000 || +h>12000 || +h>+w*8) continue;
+    img.setAttribute("data-mail-scale","");
+    img.style.setProperty("--mail-ratio",w+" / "+h);
+  }
+}
 function bindPictures(v) {
   const doc = v.frame.contentDocument;
-  v.bindings = [];
+  v.bindings = new Map();
+  const initial=new Set();
   v.nodes = new Map();
   const bind = (node,attr,text) => {
     if (!text?.includes(pendingPixel)) return;
     const template = text.replaceAll(pendingPixel,"");
-    for (const id of template.match(assetTag)||[]) {
-      if (!v.nodes.has(id)) v.nodes.set(id,new Set());
-      v.nodes.get(id).add(node);
-    }
-    v.bindings.push(() => {
+    const apply=()=>{
       let value = resolvePictures(v,template);
       if (attr === "srcset") {
         // CSS and HTML images should still use the src fallback when a
@@ -998,17 +1017,26 @@ function bindPictures(v) {
       if (attr) {
         if (value !== node.getAttribute(attr)) node.setAttribute(attr,value);
       } else if (node.textContent !== value) node.textContent = value;
-    });
+    };
+    initial.add(apply);
+    for (const id of template.match(assetTag)||[]) {
+      if (!v.nodes.has(id)) {
+        v.nodes.set(id,new Set());
+        v.bindings.set(id,new Set());
+      }
+      v.nodes.get(id).add(node);
+      v.bindings.get(id).add(apply);
+    }
   };
   for (const node of doc.querySelectorAll("style,[style],[src],[srcset],[background]")) {
     if (node.localName === "style") bind(node,null,node.textContent);
     for (const attr of ["style","src","srcset","background"]) bind(node,attr,node.getAttribute(attr));
   }
-  updatePictures(v);
+  updatePictures(v,initial);
 }
-function updatePictures(v) {
+function updatePictures(v,bindings) {
   if (v !== currentView) return;
-  for (const apply of v.bindings) apply();
+  for (const apply of bindings || []) apply();
   v.artDirty=true;
   fitLetter(v);
 }
@@ -1019,28 +1047,74 @@ function updatePictures(v) {
 const readingTags = new Set(("div span p br hr wbr h1 h2 h3 h4 h5 h6 blockquote pre code samp kbd var sub sup "+
   "ins del big small b i strong em u s strike a img figure figcaption table caption thead tfoot tbody "+
   "col colgroup tr td th bdi bdo cite abbr dfn mark q time ul ol li dl dt dd ruby rt rp").split(" "));
-const readingStyle = ("display box-sizing width min-width max-width height min-height max-height "+
+// Keep percentages, intrinsic sizes and auto margins. Resolved pixels
+// on these properties would freeze columns when translated text grows.
+const relativeStyle = ("width min-width max-width height min-height max-height "+
   "margin-top margin-bottom margin-left margin-right padding-top padding-bottom padding-left padding-right "+
-  "font-family font-weight font-size font-style font-variant-caps letter-spacing word-spacing line-height color "+
+  "flex-basis line-height vertical-align").split(" ");
+const paintStyle = ("background-color background-position-x background-position-y background-repeat "+
+  "background-size background-origin background-clip background-blend-mode").split(" ");
+const readingStyle = ("display box-sizing aspect-ratio box-shadow text-shadow "+
+  "font-family font-weight font-size font-style font-variant-caps letter-spacing word-spacing color "+
   "text-align text-transform text-indent text-decoration-line text-decoration-style text-decoration-color "+
-  "vertical-align white-space overflow-wrap word-break direction unicode-bidi visibility opacity "+
-  "background-color background-position-x background-position-y background-repeat background-size "+
+  "white-space overflow-wrap word-break direction unicode-bidi visibility opacity empty-cells "+
+  "text-decoration-thickness text-underline-offset text-align-last text-overflow hyphens writing-mode "+
+  "grid-auto-flow grid-auto-columns grid-auto-rows justify-items justify-self align-content order "+
+  "overflow-x overflow-y "+
   "border-collapse border-spacing table-layout caption-side list-style-type list-style-position object-fit object-position "+
-  "float clear flex-direction flex-wrap flex-grow flex-shrink flex-basis justify-content align-items align-self "+
-  "row-gap column-gap border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius").split(" ");
+  "float clear flex-direction flex-wrap flex-grow flex-shrink justify-content align-items align-self "+
+  "row-gap column-gap border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius").split(" ").concat(paintStyle);
 function localImage(v,url) {
   return url && (v.localURLs.has(url) || /^data:image\/(png|gif|jpeg|jpg|webp|avif|bmp|x-icon);base64,[a-z0-9+/=\s]+$/i.test(url));
 }
+// Accept only complete browser-serialized layers. A gradient may cover
+// a local picture. Never forward a remote URL, image-set or arbitrary CSS
+// from the isolated message to the top document, even as a fallback.
+function backgroundLayers(v,bg) {
+  if (!bg || bg==="none" || bg.length>2*1024*1024) return "none";
+  const layers=[];
+  let start=0, depth=0;
+  for (let i=0;i<=bg.length;i++) {
+    const ch=bg[i];
+    if (ch==="(") depth++;
+    else if (ch===")") depth--;
+    if (depth<0 || depth>24) return "none";
+    if (i===bg.length || (ch==="," && !depth)) {
+      const layer=bg.slice(start,i).trim();
+      const url=/^url\("([^"]+)"\)$/.exec(layer);
+      const gradient=/^(?:repeating-)?(?:linear|radial|conic)-gradient\([a-z0-9 .,()%+\/-]+\)$/i.test(layer) &&
+        !/url|image|paint|var\(|attr\(|cross-fade|\/\*/i.test(layer);
+      layers.push(gradient || (url && localImage(v,url[1])) ? layer : "none");
+      if (layers.length>32) return "none";
+      start=i+1;
+    }
+  }
+  return depth===0 ? layers.join(", ") : "none";
+}
+function blankPaint(css) {
+  return css.backgroundImage==="none" && css.backgroundColor==="rgba(0, 0, 0, 0)";
+}
+// Browsers propagate the body's paint to the entire canvas if the root
+// is transparent. A nested div normally stops at the body margin instead.
+function paintCanvas(v,doc,surface,body) {
+  const root=doc.defaultView.getComputedStyle(doc.documentElement);
+  const page=doc.defaultView.getComputedStyle(doc.body);
+  const propagate=blankPaint(root) && !blankPaint(page);
+  const source=propagate ? page : root;
+  const painted=!blankPaint(source);
+  for (const prop of paintStyle) surface.style.setProperty(prop,painted?source.getPropertyValue(prop):"");
+  surface.style.backgroundImage=painted?backgroundLayers(v,source.backgroundImage):"";
+  body.style.backgroundColor=propagate?"transparent":page.backgroundColor;
+  body.style.backgroundImage=propagate?"none":backgroundLayers(v,page.backgroundImage);
+}
 function setArtwork(v,src,dst,style) {
-  const bg = style.backgroundImage;
-  const one = /^url\("([^"]+)"\)$/.exec(bg);
-  const gradient = /^(?:linear|radial)-gradient\([a-z0-9 .,()%+-]+\)$/i.test(bg) && !/url|image|paint/i.test(bg);
-  dst.style.backgroundImage = gradient || (one && localImage(v,one[1])) ? bg : "none";
+  dst.style.backgroundImage=backgroundLayers(v,style.backgroundImage);
   if (src.localName!=="img") return;
   const source = src.getAttribute("src") || "";
   const key = source.startsWith(pendingPixel) ? source.slice(pendingPixel.length) : "";
   const current = [src.currentSrc,src.src].find(url=>localImage(v,url));
   const remote = v.browserImages.get(src);
+  dst.style.visibility=style.visibility;
   if (remote) {
     // Never put the fallback URL in the top document's image cache.
     const {frame,img}=remote;
@@ -1062,51 +1136,89 @@ function setArtwork(v,src,dst,style) {
   if (current) {
     if (dst.getAttribute("src")!==current) dst.src=current;
     dst.style.display=style.display;
+  } else if (key && !v.failed.has(key) && src.hasAttribute("data-mail-scale")) {
+    // Keep a replaced image box. Without a src, Edge lays out the alt
+    // text as an ordinary inline box and drops the reserved height.
+    if (dst.getAttribute("src")!==pendingPixel) dst.src=pendingPixel;
+    dst.style.display=style.display;
+    dst.style.visibility="hidden";
   } else {
     dst.removeAttribute("src");
-    // A failed logo can still convey information through its original alt.
     dst.style.display=dst.alt && v.failed.has(key) ? "inline-block":"none";
   }
 }
-function copyAppearance(v,src,dst,imagesOnly=false,saved,record) {
-  const css = src.ownerDocument.defaultView.getComputedStyle(src);
-  if (saved) dst.style.cssText=saved;
-  else if (!imagesOnly) {
-    // Typed OM retains auto and percentage widths instead of freezing the
-    // original line breaks. Translated paragraphs can wrap and grow.
-    const map = src.computedStyleMap();
-    const style = dst.style;
-    for (const prop of readingStyle) {
-      const val = map.get(prop);
-      if (val!=null) style.setProperty(prop,String(val));
+// For long newsletters, create one local CSS rule per distinct safe
+// appearance, rather than serializing a full declaration on every cell.
+// Only trusted property names and browser-computed values enter the rules.
+function styleWriter(v) {
+  const sheet=v.styles?.sheet, pool=new Map();
+  if (sheet) while (sheet.cssRules.length) sheet.deleteRule(sheet.cssRules.length-1);
+  return (src,dst,css,saved,record)=>{
+    const shared=sheet && src.localName!=="img";
+    let values, key;
+    if (!saved) {
+      const map=src.computedStyleMap();
+      values=relativeStyle.map(prop=>map.get(prop)?.toString() ?? "");
+      for (const prop of readingStyle) values.push(css.getPropertyValue(prop));
+      for (const side of ["Top","Right","Bottom","Left"]) {
+        const prop="border"+side;
+        values.push(css[prop+"Style"]==="none" ? "none" : css[prop]);
+      }
+      if (shared) key=(v.simple ? src.localName+!!src.closest("a[href]") : "")+values.join("\x00");
+    } else key=saved;
+    if (shared && pool.has(key)) {
+      const rule=pool.get(key);
+      dst.classList.add(rule.name);
+      if (record) record(rule.text);
+      return;
     }
-    for (const side of ["Top","Right","Bottom","Left"]) {
-      const prop = "border"+side;
-      if (css[prop+"Style"]!=="none" || style[prop]) style[prop]=css[prop];
+    let style=dst.style, name;
+    if (shared) {
+      name="mailRule"+pool.size;
+      const idx=sheet.insertRule(".letterPage .letterNode."+name+"{}",sheet.cssRules.length);
+      style=sheet.cssRules[idx].style;
+      dst.classList.add(name);
     }
-    if (css.fontWeight==="500" && parseFloat(css.fontSize)>=20) style.fontWeight="600";
-    if (css.overflowX==="hidden" && css.overflowY==="hidden") style.overflow="hidden";
-    if (v.simple) {
-      const color=css.color;
-      if (src.closest("a[href]")) style.color="var(--accent)";
-      else if (color==="rgb(0, 0, 0)") style.color="var(--text)";
-      else if (/^rgb\((\d+), \1, \1\)$/.test(color)) style.color="var(--muted)";
-      if (css.lineHeight==="normal") style.lineHeight="1.55";
-      if (src.localName==="body") style.fontSize="16px";
+    if (saved) style.cssText=saved;
+    else {
+      let i=0;
+      for (const prop of relativeStyle) style.setProperty(prop,values[i++]);
+      for (const prop of readingStyle) style.setProperty(prop,values[i++]);
+      for (const side of ["Top","Right","Bottom","Left"]) style["border"+side]=values[i++];
+      if (v.simple) {
+        const color=css.color;
+        if (src.closest("a[href]")) style.color="var(--accent)";
+        else if (color==="rgb(0, 0, 0)") style.color="var(--text)";
+        else if (/^rgb\((\d+), \1, \1\)$/.test(color)) style.color="var(--muted)";
+        if (css.lineHeight==="normal") style.lineHeight="1.55";
+        if (src.localName==="body") style.fontSize="16px";
+      }
     }
-    // The destination is still detached. Only serialize the declaration
-    // created above, before any artwork or third-party edits are applied.
-    if (record) record(style.cssText);
-  }
+    const text=record?style.cssText:null;
+    if (shared) pool.set(key,{name,text});
+    if (record) record(text);
+  };
+}
+function copyAppearance(v,src,dst,write,saved,record) {
+  const css=src.ownerDocument.defaultView.getComputedStyle(src);
+  if (write) write(src,dst,css,saved,record);
   if (src.localName==="img" || css.backgroundImage!=="none" || dst.style.backgroundImage) {
     setArtwork(v,src,dst,css);
+    return true;
   }
+  return false;
+}
+function basicLetter(doc) {
+  return !doc.querySelector('table,style:not(:first-of-type),body style,[background],[bgcolor],[color],body[text],[style*="color" i],[style*="background" i],[style*="position:" i]') &&
+    blankPaint(doc.defaultView.getComputedStyle(doc.documentElement)) &&
+    blankPaint(doc.defaultView.getComputedStyle(doc.body));
 }
 async function buildReader(v,doc,html) {
   if (!webReader || !doc.body.computedStyleMap) return;
   const count=doc.body.getElementsByTagName("*").length;
   if (count>2000) return;
   const width=v.frame.clientWidth, epoch=layoutEpoch;
+  const token=count>40 ? layoutID(v,html,width).catch(()=>null) : null;
   // Short messages need no second paint. For longer ones, let Chromium
   // paint the fitted original frame before walking the computed styles.
   if (count>40) {
@@ -1119,7 +1231,7 @@ async function buildReader(v,doc,html) {
     await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
     if (v!==currentView) return;
   }
-  const id=count>40 && !v.sourceChanged ? await layoutID(v,html,width).catch(()=>null) : null;
+  const id=token && !v.sourceChanged ? await token : null;
   if (v!==currentView) return;
   const pairs = [], art = [];
   const surface = document.createElement("div");
@@ -1127,7 +1239,11 @@ async function buildReader(v,doc,html) {
   surface.translate=true;
   v.outputImages = new Map();
   v.localURLs = new Set(v.blobs.values());
-  v.simple = !doc.querySelector('table,style:not(:first-of-type),[background],[bgcolor],[style*="background" i],[style*="position:" i]');
+  v.simple=basicLetter(doc);
+  if (count>40) {
+    v.styles=document.createElement("style");
+    v.frame.after(v.styles);
+  }
   function copy(src,depth) {
     if (depth>110) throw new Error("layout");
     if (src.nodeType===3) return document.createTextNode(src.data);
@@ -1140,6 +1256,13 @@ async function buildReader(v,doc,html) {
     dst.className="letterNode";
     if (src.lang) dst.lang=src.lang;
     else if (kind==="body" && doc.documentElement.lang) dst.lang=doc.documentElement.lang;
+    if (kind==="col" || kind==="colgroup") dst.span=src.span;
+    if ((kind==="ol" || kind==="ul" || kind==="li") && /^(?:1|a|A|i|I|circle|disc|square)$/.test(src.type)) dst.type=src.type;
+    if (kind==="ol") {
+      if (src.hasAttribute("start")) dst.start=src.start;
+      dst.reversed=src.reversed;
+    }
+    if (kind==="li" && src.hasAttribute("value")) dst.value=src.value;
     if (kind==="td" || kind==="th") {
       dst.rowSpan=src.rowSpan;
       dst.colSpan=src.colSpan;
@@ -1165,7 +1288,8 @@ async function buildReader(v,doc,html) {
     return dst;
   }
   surface.classList.toggle("simple",v.simple);
-  surface.append(copy(doc.body,0));
+  const body=copy(doc.body,0);
+  surface.append(body);
   const entry=id && layouts.get(id);
   const shape=id && pairs.map(([src])=>src.localName).join(" ");
   const cached=entry && entry.until>Date.now() && entry.shape===shape ? entry.styles : null;
@@ -1182,6 +1306,7 @@ async function buildReader(v,doc,html) {
     }
     styles.push(unique.get(text));
   };
+  const write=styleWriter(v);
   v.artDirty=false;
   for (let i=0;i<pairs.length;i++) {
     const [src,dst]=pairs[i];
@@ -1189,8 +1314,7 @@ async function buildReader(v,doc,html) {
     const image=src.localName==="img";
     const save=id && !cached && bytes<=layoutLimit;
     if (image && save) styles.push(null);
-    copyAppearance(v,src,dst,false,cached?.[i],!image && save ? record : null);
-    if (image || dst.style.backgroundImage || src.hasAttribute("background")) art.push(pairs[i]);
+    if (copyAppearance(v,src,dst,write,cached?.[i],!image && save ? record : null)) art.push(pairs[i]);
     if (count>40 && i%16===15 && performance.now()-start>8) {
       if (globalThis.scheduler?.yield) await scheduler.yield();
       else await new Promise(resolve=>setTimeout(resolve,0));
@@ -1198,8 +1322,8 @@ async function buildReader(v,doc,html) {
       start=performance.now();
     }
   }
-  if (id && !cached && !v.sourceChanged && bytes<=layoutLimit && epoch===layoutEpoch && v.frame.clientWidth===width) {
-    if (entry) {
+  if (id && !cached && !v.sourceChanged && !v.themeDirty && bytes<=layoutLimit && epoch===layoutEpoch && v.frame.clientWidth===width) {
+    if (entry && layouts.get(id)===entry) {
       layoutBytes-=entry.bytes;
       layouts.delete(id);
     }
@@ -1211,8 +1335,22 @@ async function buildReader(v,doc,html) {
   v.layoutWidth=width;
   v.syncStyles = imagesOnly=>{
     v.localURLs=new Set(v.blobs.values());
-    for (const [src,dst] of imagesOnly ? art : pairs) copyAppearance(v,src,dst,imagesOnly);
+    if (imagesOnly) {
+      for (const [src,dst] of art) copyAppearance(v,src,dst);
+    } else {
+      v.simple=basicLetter(doc);
+      surface.classList.toggle("simple",v.simple);
+      const write=styleWriter(v);
+      art.length=0;
+      for (const pair of pairs) {
+        const [src,dst]=pair;
+        for (const cl of dst.classList) if (/^mailRule\d+$/.test(cl)) dst.classList.remove(cl);
+        if (copyAppearance(v,src,dst,write)) art.push(pair);
+      }
+    }
+    paintCanvas(v,doc,surface,body);
   };
+  paintCanvas(v,doc,surface,body);
   v.frame.inert=true;
   v.frame.tabIndex=-1;
   v.frame.setAttribute("aria-hidden","true");
@@ -1282,6 +1420,7 @@ async function browserArtwork(v,id,problem) {
 function showRich(view,key) {
   const frame = document.createElement("iframe");
   frame.title = "图文邮件正文";
+  frame.translate=true;
   frame.referrerPolicy = "no-referrer";
   frame.style.height="1px";
   frame.style.visibility="hidden";
@@ -1289,21 +1428,23 @@ function showRich(view,key) {
   // top navigation, frames and automatic downloads remain disabled.
   frame.setAttribute("sandbox","allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   const v = {frame,blobs:new Map(),bytes:0,abort:new AbortController(),width:0,probes:0,
-             bindings:[],key,ticket:view.ticket,failed:new Map(),browserImages:new Map(),busy:false};
+             key,ticket:view.ticket,failed:new Map(),browserImages:new Map(),busy:false};
   currentView = v;
   frame.onload = () => {
     if (v !== currentView || !frame.contentDocument?.body) return;
     frame.contentDocument.addEventListener("load",() => {
       if (v === currentView) {v.artDirty=true;fitLetter(v);}
     },true);
-    bindPictures(v);
+    sizeArtwork(frame.contentDocument);
+    if (view.remote?.length) bindPictures(v);
     fitNow(v);
     v.readerReady=buildReader(v,frame.contentDocument,view.html).catch(()=>{
+      v.styles?.remove();
       // Unusual/oversized layouts keep the original isolated reader.
     }).finally(()=>v.sourceWatch?.disconnect());
     if (!v.started && view.remote?.length) {
       v.started=true;
-      requestAnimationFrame(()=>loadPictures(v,view.remote));
+      loadPictures(v,view.remote);
     }
   };
   v.observer = new ResizeObserver(entries => {
@@ -1360,7 +1501,13 @@ function nextPicture(v,queue) {
   let best=0, score=Infinity;
   for (let i=0;i<queue.length;i++) {
     for (const node of v.nodes.get(queue[i])||[]) {
-      const rect=node.getBoundingClientRect();
+      let parent=node, rect=node.getBoundingClientRect();
+      // A pending image may be hidden until its real size is known.
+      // Score its containing row rather than treating every logo as offscreen.
+      while (!rect.width && !rect.height && parent.parentElement && parent.localName!=="style") {
+        parent=parent.parentElement;
+        rect=parent.getBoundingClientRect();
+      }
       let distance=Math.max(0,box.top-origin-rect.bottom,origin+rect.top-box.bottom);
       if (node.localName==="style") distance=1;
       else if (!rect.width && !rect.height) distance=1e7;
@@ -1412,7 +1559,7 @@ async function loadPictures(v,keys) {
             v.failed.set(id,"format");
           }
         }
-        updatePictures(v);
+        updatePictures(v,v.bindings.get(batch[0]));
       } catch {
         for (const id of batch) if (!v.blobs.has(id)) v.failed.set(id,"network");
       }
@@ -1481,6 +1628,43 @@ function updateActions(m) {
   $("flag").querySelector("span").textContent = m.starred ? "取消旗标" : "旗标";
   $("seen").querySelector("span").textContent = m.unread ? "将邮件标记为已读" : "将邮件标记为未读";
 }
+// Thousands of plain-text lines can take longer to lay out than to
+// retrieve. Put every character in the DOM immediately, keep the first
+// lines visible and let Edge lay out distant paragraphs as needed. Finish
+// in small groups while idle so readers using innerText see the full body.
+function showPlain(text) {
+  const body=$("body");
+  const lines=text.length>=16384 && globalThis.requestIdleCallback && CSS.supports("contain-intrinsic-block-size","auto 1lh") ? text.split("\n") : null;
+  if (!lines || lines.length<=320) {
+    body.textContent=text;
+    return;
+  }
+  const size=Math.max(160,Math.ceil(lines.length/64));
+  const parts=document.createDocumentFragment();
+  for (let from=0;from<lines.length;from+=size) {
+    const end=Math.min(from+size,lines.length);
+    const chunk=lines.slice(from,end).join("\n")+(end<lines.length?"\n":"");
+    if (!chunk) break;
+    const span=element("span",chunk,"textSlice");
+    if (from) {
+      span.style.contentVisibility="auto";
+      span.style.containIntrinsicBlockSize="auto "+(end-from-Number(chunk.endsWith("\n") && end===lines.length))+"lh";
+    }
+    parts.append(span);
+  }
+  body.replaceChildren(parts);
+  const first=body.firstElementChild;
+  let next=first.nextElementSibling;
+  function finish() {
+    if (!first.isConnected) return;
+    for (let i=0;next && i<4;i++) {
+      next.style.contentVisibility="";
+      next=next.nextElementSibling;
+    }
+    if (next) requestAnimationFrame(()=>requestIdleCallback(finish,{timeout:160}));
+  }
+  setTimeout(()=>{if (first.isConnected) requestIdleCallback(finish,{timeout:160});},260);
+}
 async function read(m, button) {
   if (active?.m.uid===m.uid && active.key.folder===folder && active.key.validity===validity &&
       !m.unread && !reconnect && !failedRead && !active.clipped) {
@@ -1545,7 +1729,7 @@ async function read(m, button) {
     }
     active = {m,key,d,body:r.body || "",clipped:r.clipped};
     $("clip").hidden = !r.clipped;
-    $("body").textContent = r.body || "无纯文本正文";
+    showPlain(r.body || "无纯文本正文");
     if (r.warning === "unseen") toast(messages.unseen);
     if (r.view?.html) showRich(r.view,key);
     $("recipients").textContent = [d.to && "收件人　"+d.to, d.cc && "抄送　"+d.cc].filter(Boolean).join("　");
