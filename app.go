@@ -12,6 +12,11 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	Scope       string    `json:"scope,omitempty"`
+	Since       string    `json:"since,omitempty"`
+	Through     string    `json:"through,omitempty"`
+	Page        bool      `json:"page,omitempty"`
+	UIDs        []uint32  `json:"uids,omitempty"`
 	Staged      string    `json:"staged,omitempty"`
 	At          uint32    `json:"at,omitempty"`
 	SendID      string    `json:"sendID,omitempty"`
@@ -38,6 +43,10 @@ type request struct {
 }
 
 type response struct {
+	Cached     bool   `json:"cached,omitempty"`
+	Purge      bool   `json:"purge,omitempty"`
+	Star       bool   `json:"star,omitempty"`
+	Separator  string `json:"separator,omitempty"`
 	Staged     string `json:"staged,omitempty"`
 	Estimated  int64  `json:"estimated,omitempty"`
 	viewCtx    context.Context
@@ -210,11 +219,11 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.Compose == nil {
 			return fail("input")
 		}
-	case "read", "download", "stageAttachment", "change", "pictures", "cancelPictures", "hint":
+	case "read", "headers", "download", "stageAttachment", "change", "pictures", "cancelPictures", "hint":
 		if q.UID == 0 || q.Validity == 0 {
 			return fail("missing")
 		}
-	case "list":
+	case "list", "pageHint", "folder":
 		if q.Filter != "" && q.Filter != "unread" && q.Filter != "starred" {
 			return fail("input")
 		}
@@ -280,6 +289,12 @@ func (a *app) handle(ctx context.Context, q request) response {
 		}
 		return a.submit(ctx, c, q)
 	}
+	if q.Op == "pageHint" {
+		if m, ok := a.box.(*mailbox); ok && !m.prefetchPage(q) {
+			return response{Warning: "busy"}
+		}
+		return response{}
+	}
 	if q.Op == "hint" {
 		if m, ok := a.box.(*mailbox); ok {
 			m.hint(q)
@@ -317,7 +332,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 		q.Op, q.Chunked = "download", true
 	}
 	// Retry only safe reads on stale connections. Setting Seen is idempotent.
-	reused := a.box != nil && q.Op != "change"
+	reused := a.box != nil && q.Op != "change" && q.Op != "folder"
 	for {
 		if a.box == nil {
 			box, err := a.connect(ctx, c)

@@ -36,7 +36,7 @@ svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.7;stroke-linecap:r
 .brand{display:flex;gap:10px;align-items:center;letter-spacing:.055em;font:600 18px/1.3 "Segoe UI Variable Display","Segoe UI",sans-serif}
 .brand img{width:28px}
 #onboard{display:grid;place-items:center;min-height:100dvh;padding:16px 16px 6vh}
-.panel,.workspace,dialog,#actions,#toast{background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow)}
+.panel,.workspace,dialog,.menu,#toast{background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:9px;box-shadow:var(--shadow)}
 .panel{width:min(408px,100%);padding:40px;min-width:0}
 .panel .brand{font-size:25px;justify-content:center;gap:13px;margin-bottom:30px}
 .panel .brand img{width:39px}
@@ -54,15 +54,42 @@ header .brand{margin-right:16px}
 #email,.titleLine,.fromName,#uploads button,#downloads button{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .workspace{display:grid;grid-template-columns:clamp(316px,30%,414px) minmax(0,1fr);overflow:hidden;min-height:0;flex:1;box-shadow:none}
 #sidebar{display:flex;flex-direction:column;min-height:0;background:var(--pane);border-right:1px solid var(--line)}
-.bar{padding:16px 12px 13px}
+.bar{padding:16px 10px 13px;gap:2px}
+.bar button{padding-inline:8px;flex-shrink:0}
+#folderBtn{margin-left:auto}
 #folders{font-size:18px;font-weight:600;max-width:65%}
-#searchBtn{margin-left:auto}
-#find{display:flex;align-items:center;padding:0 12px 14px;gap:3px}
+
+#find{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding:0 12px 14px;gap:3px}
 #find input{height:35px}
+#advanced{grid-column:1/-1;margin-top:6px}
+#advanced summary{cursor:pointer;font-size:13px;color:var(--muted)}
+#advanced select{margin:6px 0;width:100%;border:1px solid var(--border)}
+.dates{display:flex;align-items:center;gap:5px;font-size:12px}
+.dates input{padding:3px}
 #find select{flex-shrink:0;padding-inline:4px}
 #list{overflow:auto;flex:1;min-height:0;padding:0 7px;scrollbar-width:thin}
-.message{display:block;width:100%;position:relative;padding:13px 13px 13px 21px;text-align:start;margin-bottom:2px;border-radius:5px}
+.message{display:block;width:100%;position:relative;text-align:start;margin-bottom:2px;border-radius:5px}
 .row{gap:7px}
+.openRow{display:block;width:100%;text-align:start;padding:13px 13px 13px 21px}
+.quick{position:absolute;inset:5px 6px auto auto;display:flex;gap:1px;opacity:0;pointer-events:none;background:var(--surface);border-radius:6px;box-shadow:0 0 0 1px var(--line)}
+.quick button{padding:5px 7px;min-height:29px}
+.message .quick svg{width:16px;height:16px;fill:none;color:var(--text)}
+.message .quick .deleteQuick:hover svg,#trash:hover,#batchTrash:hover,.danger{color:var(--error)}
+.message:is(:hover,:has(:focus-visible)) .quick{opacity:1;pointer-events:auto}
+#batch{display:flex;align-items:center;gap:1px;padding:0 12px 9px}
+#batch button{padding-inline:8px}
+#batch label{display:flex;align-items:center;gap:8px;margin-right:auto;cursor:pointer}
+#batch input,.pickRow{accent-color:var(--accent);width:16px;height:16px;padding:0;margin:0;cursor:pointer}
+.pickRow{position:absolute;left:7px;top:50%;transform:translateY(-50%);display:none}
+.selecting .openRow{padding-left:36px}
+.selecting .pickRow{display:block}
+.selecting .message.unread:before{left:26px}
+.selecting .quick{display:none}
+.selecting .message:has(input:checked){background:var(--selected);box-shadow:inset 3px 0 var(--accent)}
+#allHeaders{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 Consolas,monospace;max-height:45vh;overflow:auto;padding:12px;background:var(--pane);border:1px solid var(--line);border-radius:6px}
+#actionInfo{overflow-wrap:anywhere}
+#parentFolder{width:100%;margin-top:12px;border:1px solid var(--border)}
+
 .message.unread:before{content:"";position:absolute;top:21px;left:8px;width:6px;height:6px;background:var(--accent);border-radius:50%}
 .unread .fromName{font-weight:600}
 .message.active,.message.active:hover{background:var(--selected)}
@@ -77,10 +104,20 @@ footer{border-top:1px solid var(--line);padding:8px 12px 8px 20px;font-size:12px
 #reader{min-height:0;overflow:auto;padding:0 clamp(20px,4vw,58px) 40px}
 #empty{display:grid;place-items:center;height:100%;color:var(--muted)}
 article{margin:auto;max-width:850px;overflow-wrap:anywhere}
-.tools{padding:12px 0;justify-content:end;gap:2px}
+.tools{padding:12px 0;justify-content:end;gap:2px;flex-wrap:wrap}
+.tools>button{padding-inline:8px}
+@media(max-width:540px){
+  .tools>button{padding-inline:6px}
+  #archive svg,#trash svg{display:none}
+}
+@media print{
+  header,#sidebar,.tools,#empty,#toast,#downloads,.menu{display:none!important}
+  body,#inbox,.workspace,#reader,#inbox.reading #reader,article{display:block!important;color:#000;background:white;overflow:visible;height:auto;max-width:none;margin:0;padding:0;border:none}
+  #allHeaders{max-height:none}
+}
 #back{display:none;margin-right:auto}
-#actions:popover-open{position:fixed;inset:auto;margin:0;padding:5px;min-width:150px;border-color:var(--border);z-index:10}
-#actions button{display:flex;width:100%;justify-content:start}
+.menu:popover-open{position:fixed;inset:auto;margin:0;padding:5px;min-width:150px;border-color:var(--border);z-index:10}
+.menu button{display:flex;width:100%;justify-content:start}
 #subject{font-size:23px;margin:8px 0 20px}
 .sender{font-size:14px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .sender time{margin-left:auto}
@@ -161,7 +198,7 @@ body:has(#auth[open]) .panel{visibility:hidden}
 #retryPictures{color:var(--accent);padding:3px 9px;min-height:28px;flex-shrink:0}
 #richArea{margin-top:20px;border-top:1px solid var(--line);padding-top:19px;min-width:0}
 #richArea iframe{border:0;display:block;width:100%;background:white;color-scheme:light}
-#actions:popover-open{max-height:calc(100dvh - 14px);overflow:auto}
+.menu:popover-open{max-height:calc(100dvh - 14px);overflow:auto}
 
 #openUpdates,#loginUpdates{font-size:13px;color:var(--muted);position:relative}
 #openUpdates{padding-inline:7px;gap:5px}

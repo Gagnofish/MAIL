@@ -97,6 +97,9 @@ const messages = {
   uncertain:"无法确认是否已发送。请先检查“已发送”，避免重复发送。",
   draft:"无法确认草稿是否已保存。请先检查草稿箱。",
   readonly:"此文件夹不支持这项操作。",
+  notEmpty:"请先移出文件夹里的邮件和子文件夹。",
+  folderName:"名称无效或文件夹已存在，请更换名称。",
+  copyUnknown:"iCloud 未确认完整复制。MAIL 已保留原件，请检查目标文件夹后再试。",
   action:"操作未确认，请先刷新并检查文件夹。",
   decode:"无法读取这封邮件的正文。"
 };
@@ -104,6 +107,9 @@ const describe = key => messages[key] || "操作失败，请重试。";
 let email = "", filter = "", search = "", offset = 0, validity = 0;
 const folderName = {inbox:"收件箱", sent:"已发送", trash:"废纸篓", drafts:"草稿", archive:"归档", junk:"垃圾邮件"};
 let folder = "INBOX", folders = [], active, allowMove, allowFlags;
+let fields={};
+let allowStar=false, allowPurge=false, separator="", selecting=false;
+const checked=new Set();
 let revision = 0, selection = 0, busy = false;
 
 function clearMail() {
@@ -455,20 +461,66 @@ function dateOf(m, full = false) {
   if (d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"});
   return d.toLocaleDateString("zh-CN",{month:"short",day:"numeric",year:d.getFullYear()!==new Date().getFullYear()?"numeric":undefined});
 }
-let hintTimer;
+let hintTimer, pageTimer, scrollTimer, recheckTimer;
+function planNext(delay=850,attempt=0,warm=false) {
+  clearTimeout(pageTimer);
+  if (filter || search || fields.since || fields.through || !validity || offset+30>=pageTotal) return;
+  const version=revision, stamp=mutation;
+  pageTimer=setTimeout(async()=>{
+    if (version!==revision || stamp!==mutation || document.hidden) return;
+    if (!canCheck() || (selectedUID && !active)) {
+      if (attempt<5) planNext(600,attempt+1,warm);
+      return;
+    }
+    try {
+      const r=await api("pageHint",{email,folder,validity,offset:offset+30,background:warm});
+      if (version!==revision || stamp!==mutation || r.error) return;
+      if (r.warning==="busy") {
+        if (attempt<5) planNext(600,attempt+1,warm);
+      } else if (!warm) planNext(900,0,true);
+    } catch {}
+  },delay);
+}
+function hintRows(rows) {
+  if (!validity || !canCheck() || !rows.length || !["inbox","sent","archive"].includes(role())) return;
+  const [uid,...uids]=rows.slice(0,5).map(b=>b.mail.uid);
+  api("hint",{email,folder,validity,uid,uids}).catch(()=>{});
+}
+function nearby(button) {
+  const rows=listRows(), i=rows.indexOf(button);
+  if (i>=0) hintRows([button,rows[i+1],rows[i+2],rows[i-1]].filter(Boolean));
+}
+function visibleHint() {
+  clearTimeout(scrollTimer);
+  const version=revision;
+  scrollTimer=setTimeout(()=>{
+    if (version!==revision || selecting || document.hidden || !canCheck()) return;
+    const area=$("list").getBoundingClientRect();
+    if (!area.height) return;
+    const visible=listRows().filter(b=>{
+      const pos=b.getBoundingClientRect();
+      return pos.bottom>area.top && pos.top<area.bottom;
+    });
+    hintRows(visible.slice(-5));
+  },300);
+}
+$("list").addEventListener("scroll",visibleHint,{passive:true});
+$("next").onpointerenter=()=>{if (!$("next").disabled) planNext(80);};
+
 function hintMessage(m,button) {
   clearTimeout(hintTimer);
   const page = revision;
   if (button.classList.contains("active") || !["inbox","sent","archive"].includes(role())) return;
   hintTimer = setTimeout(() => {
     if (page !== revision || document.hidden || !button.isConnected || button.classList.contains("active")) return;
-    api("hint",{email,folder,validity,uid:m.uid}).catch(() => {});
-  },140);
+    if (!selecting) nearby(button);
+  },85);
 }
 function item(m) {
-  const button = element("button", "", m.unread ? "message unread" : "message");
+  const button = element("div", "", m.unread ? "message unread" : "message");
   button.dataset.uid = m.uid;
   button.mail = m;
+  button.commands=quickCommands();
   const top = element("div", "", "row");
   for (const symbol of [m.starred && "star", m.attachment && "paperclip"].filter(Boolean)) {
     const star = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -481,13 +533,20 @@ function item(m) {
   }
   const who = (["drafts","sent"].includes(role()) && m.to) || m.name || m.from || "未知发件人";
   const title = m.subject || "（无主题）";
-  button.setAttribute("aria-label", [m.unread?"未读":"",m.starred?"星标":"",m.attachment?"有附件":"",who,title].join(" "));
+  const open=element("button","","openRow");
+  open.setAttribute("aria-label", [m.unread?"未读":"",m.starred?"星标":"",m.attachment?"有附件":"",who,title].join(" "));
   top.append(element("bdi", who, "fromName"), element("time",dateOf(m)));
-  button.append(top,element("div",title,"titleLine"));
+  open.append(top,element("div",title,"titleLine"));
+  button.append(open);
+  addRowTools(button,m,title);
   button.onpointerenter = e => { if (e.pointerType === "mouse") hintMessage(m,button); };
-  button.onfocus = () => { if (button.matches(":focus-visible")) hintMessage(m,button); };
-  button.onpointerleave = button.onblur = () => clearTimeout(hintTimer);
-  button.onclick = () => { clearTimeout(hintTimer); read(m,button); };
+  open.onfocus = () => { if (open.matches(":focus-visible")) hintMessage(m,button); };
+  button.onpointerleave = open.onblur = () => clearTimeout(hintTimer);
+  button.onclick = e => {
+    clearTimeout(hintTimer);
+    if ((e.ctrlKey || e.metaKey) && !selecting && !$("selectBtn").disabled) selectMode(true);
+    if (selecting) toggleRow(m,!checked.has(m.uid));
+    else read(m,button); };
   return button;
 }
 let toastTimer;
@@ -511,6 +570,14 @@ function cancelRetry(resetDelay=true) {
   reconnect = false;
 }
 function resetPage(retry=false) {
+  clearTimeout(pageTimer);
+  clearTimeout(scrollTimer);
+  clearTimeout(recheckTimer);
+  clearTimeout(hintTimer);
+  resetHeaders();
+  selectMode(false);
+  $("folderBtn").disabled=$("selectBtn").disabled=true;
+  for (const menu of document.querySelectorAll(".menu:popover-open")) menu.hidePopover();
   cancelRetry(!retry);
   failedRead = null;
   selectedUID = 0;
@@ -544,7 +611,8 @@ function listFailure() {
   notice("正在等待网络连接…","立即重试",()=>load());
   scheduleRetry();
 }
-async function load(retry=false) {
+async function load(retry=false,page=false) {
+  const previous=validity;
   resetPage(retry);
   resetView();
   const version = ++revision;
@@ -559,7 +627,7 @@ async function load(retry=false) {
   $("refreshBtn").disabled = $("prev").disabled = $("next").disabled = true;
   if (!retry) notice("正在收取邮件…");
   try {
-    const r = await api("list", {email,folder,filter,search,offset});
+    const r = await api("list", {email,folder,filter,search,...fields,offset,page,validity:page?previous:0});
     if (version !== revision) return;
     if (r.error === "changed") return start();
     if (r.error === "auth") {
@@ -573,17 +641,22 @@ async function load(retry=false) {
       $("folders").replaceChildren(...folders.map(folderOption));
       $("folders").value = folder;
     }
-    allowMove = !!r.move;
-    allowFlags = !!r.flags;
+    listCommands(r);
+    $("folderBtn").disabled=false;
     validity = r.validity;
     cancelRetry();
     lastCheck = Date.now();
     const rows = r.messages || [], total = r.total || 0;
     if (!rows.length && offset) {offset = 0; return load();}
-    if (!rows.length) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
+    if (!rows.length) notice(filter || search || fields.since || fields.through ? "没有符合条件的邮件" : "暂无邮件");
     else $("list").replaceChildren(...rows.map(item));
     $("list").scrollTop = 0;
     pageCounts(total,rows.length);
+    planNext();
+    visibleHint();
+    if (r.cached) recheckTimer=setTimeout(()=>{
+      if (version===revision && !selecting && canCheck()) refreshList(false,true);
+    },6000);
   } catch {
     if (version===revision) listFailure();
   }
@@ -592,6 +665,9 @@ async function load(retry=false) {
 function resetSearch() {
   $("find").hidden = true;
   $("searchBtn").setAttribute("aria-expanded","false");
+  fields={};
+  $("advanced").open=false;
+  $("since").value=$("through").value=$("scope").value="";
   filter = search = $("filter").value = $("query").value = "";
 }
 $("folders").onchange = () => {
@@ -602,6 +678,9 @@ $("folders").onchange = () => {
 };
 $("find").onsubmit = e => {
   e.preventDefault();
+  const since=$("since").value, through=$("through").value;
+  if (since && through && since>through) return toast("开始日期不能晚于结束日期。");
+  fields={scope:$("scope").value,since,through};
   search = $("query").value.trim();
   filter = $("filter").value;
   offset = 0;
@@ -611,7 +690,7 @@ $("query").oninput = () => { if (search && !$("query").value) $("find").requestS
 $("filter").onchange = () => $("find").requestSubmit();
 $("searchBtn").onclick = () => {
   if (!$("find").hidden) {
-    const reload = search || filter;
+    const reload = search || filter || fields.since || fields.through;
     resetSearch();
     if (reload) {offset = 0; load();}
     return;
@@ -620,8 +699,8 @@ $("searchBtn").onclick = () => {
   $("searchBtn").setAttribute("aria-expanded","true");
   $("query").focus();
 };
-$("prev").onclick = () => {offset = Math.max(0,offset-30); load();};
-$("next").onclick = () => {offset += 30; load();};
+$("prev").onclick = () => {offset = Math.max(0,offset-30); load(false,true);};
+$("next").onclick = () => {offset += 30; load(false,true);};
 $("refreshBtn").onclick = () => refreshList(true);
 $("back").onclick = () => $("inbox").classList.remove("reading");
 
@@ -1102,7 +1181,8 @@ function markRow(m,unread,waiting=false) {
   if (row) {
     row.mail.unread = unread;
     row.classList.toggle("unread",unread);
-    row.setAttribute("aria-label",(unread?"未读 ":"")+row.getAttribute("aria-label").replace(/^未读 /,""));
+    const open=row.querySelector(".openRow");
+    open.setAttribute("aria-label",(unread?"未读 ":"")+open.getAttribute("aria-label").replace(/^未读 /,""));
   }
   if (active?.m.uid===m.uid) {
     active.m.unread = unread;
@@ -1131,6 +1211,7 @@ function updateActions(m) {
   $("seen").textContent = m.unread ? "标为已读" : "标为未读";
 }
 async function read(m, button) {
+  resetHeaders();
   resetView();
   const pick = ++selection, listRevision = revision;
   selectedUID = m.uid;
@@ -1153,7 +1234,7 @@ async function read(m, button) {
   $("clip").hidden = true;
   $("downloads").replaceChildren();
   $("recipients").textContent = "";
-  for (const id of ["reply","edit","forward","more"]) $(id).hidden = true;
+  for (const id of ["reply","edit","forward","more","archive","trash","restore"]) $(id).hidden = true;
   try {
     const key = {email,folder,uid:m.uid,validity};
     const r = await readSelected(key,pick);
@@ -1179,9 +1260,9 @@ async function read(m, button) {
       if (row) {
         const next=item(m);
         next.classList.add("active");
-        const focused=row===document.activeElement;
+        const focused=row.contains(document.activeElement);
         row.replaceWith(next);
-        if (focused) next.focus({preventScroll:true});
+        if (focused) next.querySelector(".openRow").focus({preventScroll:true});
         button=next;
       }
     }
@@ -1218,25 +1299,138 @@ async function read(m, button) {
     $("reply").hidden = draft || !targets.reply;
     $("replyAll").hidden = draft || !targets.reply || !targets.more;
     $("forward").hidden = !!r.clipped;
-    $("flag").hidden = $("seen").hidden = !allowFlags;
     updateActions(m);
-    $("archive").hidden = !allowMove || !special("archive") || role()==="archive";
-    $("trash").hidden = !allowMove || !special("trash") || role()==="trash";
-    $("move").hidden = !allowMove || folders.length < 2;
-    $("more").hidden = !$("actions").querySelector("button:not([hidden])");
+    showCommands();
+    clearTimeout(hintTimer);
+    hintTimer=setTimeout(()=>{
+      if (pick===selection && button.isConnected) nearby(button);
+    },260);
   } catch {
     clearTimeout(loading);
     if (pick===selection) retryRead(pick,m,button);
   }
 }
-$("actions").addEventListener("beforetoggle", e => {
-  if (e.newState === "open") {
-    const pos = $("more").getBoundingClientRect();
-    $("actions").style.top = Math.max(4,Math.min(pos.bottom+4,innerHeight-285)) + "px";
-    $("actions").style.right = Math.max(7,innerWidth-pos.right) + "px";
+function bindMenu(id,anchor) {
+  const menu=$(id);
+  menu.addEventListener("toggle", e=>{
+    if (e.newState!=="open") return;
+    const pos=$(anchor).getBoundingClientRect();
+    const left=anchor!=="folderBtn"?pos.right-menu.offsetWidth:pos.left;
+    menu.style.left=Math.max(7,Math.min(innerWidth-menu.offsetWidth-7,left))+"px";
+    menu.style.top=Math.max(7,Math.min(innerHeight-menu.offsetHeight-7,pos.bottom+4))+"px";
+  });
+  menu.onclick=()=>menu.hidePopover();
+}
+bindMenu("actions","more");
+bindMenu("folderMenu","folderBtn");
+bindMenu("batchMenu","batchMore");
+
+function canMoveTo(key) {
+  return allowMove && special(key) && special(key)!==folder;
+}
+function quickCommands() {
+  return (canMoveTo("archive")?1:0) + (canMoveTo("trash")?2:0);
+}
+function showCommands() {
+  const trash=role()==="trash", restore=canMoveTo("inbox");
+  $("archive").hidden=$("batchArchive").hidden=!canMoveTo("archive");
+  $("trash").hidden=$("batchTrash").hidden=trash?!allowPurge:!canMoveTo("trash");
+  $("trash").querySelector("span").textContent=$("batchTrash").textContent=trash?"永久删除":"删除";
+  $("trash").title=trash?"永久删除…":"移到废纸篓";
+  $("restore").hidden=$("batchRestore").hidden=!restore;
+  $("restore").textContent=$("batchRestore").textContent=role()==="junk"?"非垃圾邮件":"移回收件箱";
+  $("junk").hidden=$("batchJunk").hidden=!canMoveTo("junk");
+  $("move").hidden=$("batchMove").hidden=!allowMove || folders.length<2;
+  $("seen").hidden=$("batchRead").hidden=$("batchUnread").hidden=!allowFlags;
+  $("flag").hidden=$("batchStar").hidden=$("batchUnstar").hidden=!allowStar;
+  $("batchMore").hidden=!$("batchMenu").querySelector("button:not([hidden])");
+  $("more").hidden=false;
+}
+function listCommands(r) {
+  allowFlags=!!r.flags;
+  allowStar=!!r.star;
+  allowMove=!!r.move;
+  allowPurge=!!r.purge && role()==="trash";
+  separator=r.separator||"";
+  $("emptyTrash").hidden=!allowPurge;
+  $("readFolder").hidden=!allowFlags;
+  $("renameFolder").hidden=$("deleteFolder").hidden=role()!=="";
+  if (active || selecting) showCommands();
+}
+const listRows=()=>[...$("list").querySelectorAll(".message")];
+const batchItems=()=>listRows().filter(row=>checked.has(row.mail.uid)).map(row=>row.mail);
+function syncBatch() {
+  const rows=listRows();
+  const available=new Set(rows.map(b=>b.mail.uid));
+  for (const id of checked) if (!available.has(id)) checked.delete(id);
+  $("selectBtn").disabled=!rows.length || !(allowMove||allowFlags||allowStar||allowPurge);
+  if (!selecting) return;
+  if (!rows.length) return selectMode(false);
+  for (const row of rows) row.querySelector(".pickRow").checked=checked.has(row.mail.uid);
+  $("allRows").checked=checked.size===rows.length;
+  $("allRows").indeterminate=checked.size>0 && checked.size<rows.length;
+  $("batchCount").textContent=checked.size?"已选 "+checked.size+" 封":"本页全选";
+  for (const id of ["batchMore","batchArchive","batchTrash"]) $(id).disabled=!checked.size || changing;
+}
+function selectMode(on) {
+  selecting=on;
+  checked.clear();
+  $("list").classList.toggle("selecting",on);
+  $("selectBtn").textContent=on?"取消":"选择";
+  $("batch").hidden=!on;
+  if (on) showCommands();
+  syncBatch();
+}
+function toggleRow(m,on) {
+  if (on) checked.add(m.uid);
+  else checked.delete(m.uid);
+  syncBatch();
+}
+$("selectBtn").onclick=()=>selectMode(!selecting);
+$("allRows").onchange=()=>{
+  checked.clear();
+  if ($("allRows").checked) for (const b of listRows()) checked.add(b.mail.uid);
+  syncBatch();
+};
+function addRowTools(button,m,title) {
+  const box=element("input","","pickRow");
+  box.type="checkbox";
+  box.setAttribute("aria-label","选择 "+title);
+  box.checked=checked.has(m.uid);
+  box.onclick=e=>e.stopPropagation();
+  box.onchange=()=>toggleRow(m,box.checked);
+  button.append(box);
+  const quick=element("div","","quick");
+  function shortcut(label,icon,fn) {
+    const b=element("button","","");
+    b.title=label;
+    b.setAttribute("aria-label",label);
+    const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    const use=document.createElementNS(svg.namespaceURI,"use");
+    use.setAttribute("href","#"+icon);
+    svg.append(use);
+    b.append(svg);
+    if (icon==="binIcon") b.className="deleteQuick";
+    b.onclick=e=>{e.stopPropagation(); clearTimeout(hintTimer); fn();};
+    quick.append(b);
   }
-});
-$("actions").onclick = () => $("actions").hidePopover();
+  if (canMoveTo("archive")) shortcut("归档","boxIcon",()=>change("move",special("archive"),[m]));
+  if (canMoveTo("trash")) shortcut("删除","binIcon",()=>deleteItems([m]));
+  if (quick.childElementCount) button.append(quick);
+}
+function confirmAction(title,info,label,fn,danger=true) {
+  const version=revision;
+  $("actionTitle").textContent=title;
+  $("actionInfo").textContent=info;
+  $("actionOK").textContent=label;
+  $("actionOK").className=danger?"danger":"primary";
+  $("actionOK").onclick=()=>{
+    $("confirmAction").close();
+    if (version===revision) fn();
+  };
+  $("confirmAction").showModal();
+}
+$("actionCancel").onclick=()=>$("confirmAction").close();
 function removeMoved(uid) {
   seenEdits.delete(uid);
   if (uid===selectedUID) {
@@ -1244,6 +1438,7 @@ function removeMoved(uid) {
     active = failedRead = null;
     selectedUID = 0;
     resetView();
+    resetHeaders();
     $("inbox").classList.remove("reading");
     document.querySelector("article").hidden = true;
     $("empty").hidden = false;
@@ -1253,51 +1448,157 @@ function removeMoved(uid) {
   const row = $("list").querySelector('[data-uid="'+uid+'"]');
   if (!row) { refreshQueued = true; return; }
   row.remove();
-  const n = $("list").querySelectorAll(".message").length;
-  pageCounts(Math.max(0,pageTotal-1),n);
-  if (!n && offset) {
+  pageTotal=Math.max(0,pageTotal-1);
+}
+function afterMove() {
+  const n=listRows().length;
+  pageCounts(pageTotal,n);
+  if (!n && offset>=pageTotal && offset) {
     offset = Math.max(0,offset-30);
     load();
-  } else if (!n) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
-  else if (pageTotal>offset+n) refreshQueued = true;
+  } else if (pageTotal>offset+n) refreshQueued=true;
+  else if (!n) notice(filter || search || fields.since || fields.through ? "没有符合条件的邮件" : "暂无邮件");
 }
-async function change(action,destination) {
-  if (!active || changing) return;
-  const {key,m} = active;
-  const pick = selection, version = revision;
-  changing = true;
-  $("more").disabled = true;
+async function change(action,destination,items=active?[active.m]:[]) {
+  if (!items.length || changing || !validity || (action==="move" && !destination)) return;
+  const version=revision;
+  const [uid,...uids]=items.map(m=>m.uid);
+  changing=true;
+  $("more").disabled=true;
+  syncBatch();
   try {
-    const r = await api("change",{...key,change:action,destination});
+    const r=await api("change",{email,folder,validity,uid,uids,change:action,destination});
     if (version!==revision) return;
+    if (r.error==="changed") return start();
     if (r.error) return toast(describe(r.error));
     mutation++;
-    if (action==="move") return removeMoved(key.uid);
-    if (action==="star" || action==="unstar") m.starred = action==="star";
-    else markRow(m,action==="unread");
-    const previous = $("list").querySelector('[data-uid="'+key.uid+'"]');
-    if (previous) {
-      const next = item(m);
-      next.classList.toggle("active",previous.classList.contains("active"));
-      previous.replaceWith(next);
+    if (action==="move" || action==="purge") {
+      for (const m of items) removeMoved(m.uid);
+      afterMove();
+      const f=folders.find(f=>f.name===destination);
+      toast(action==="purge"?"已永久删除 "+items.length+" 封邮件":"已移到“"+(folderName[f?.role]||destination)+"”",2600);
+    } else {
+      for (const m of items) {
+        if (action==="star" || action==="unstar") m.starred=action==="star";
+        else markRow(m,action==="unread");
+        const previous=$("list").querySelector('[data-uid="'+m.uid+'"]');
+        if (previous) {
+          const next=item(m);
+          next.classList.toggle("active",previous.classList.contains("active"));
+          previous.replaceWith(next);
+        }
+        if (active?.m.uid===m.uid) {
+          active.m.starred=m.starred;
+          updateActions(active.m);
+        }
+        if ((filter==="starred" && !m.starred) || (filter==="unread" && !m.unread)) refreshQueued=true;
+      }
     }
-    if (pick===selection) updateActions(m);
-    if ((filter==="starred" && !m.starred) || (filter==="unread" && !m.unread)) {
-      refreshQueued = true;
-    }
+    if (selecting) selectMode(false);
   } catch {toast(messages.action);}
-  finally {changing=false; $("more").disabled = false; flushRefresh();}
+  finally {changing=false; $("more").disabled=false; syncBatch(); flushRefresh();}
 }
-$("seen").onclick = () => change(active.m.unread ? "read":"unread");
-$("flag").onclick = () => change(active.m.starred ? "unstar":"star");
-$("archive").onclick = () => change("move",special("archive"));
-$("trash").onclick = () => change("move",special("trash"));
-$("move").onclick = () => {
+function deleteItems(items) {
+  if (role()!=="trash") return change("move",special("trash"),items);
+  if (allowPurge) confirmAction("永久删除 "+items.length+" 封邮件？","这些邮件将从 iCloud 废纸篓中移除，无法恢复。","永久删除",()=>change("purge",undefined,items));
+}
+function moveItems(items) {
+  const version=revision;
   $("dest").replaceChildren(...folders.filter(f=>f.name!==folder).map(folderOption));
+  $("doMove").onclick=()=>{
+    $("choose").close();
+    if (revision===version) change("move",$("dest").value,items);
+  };
   $("choose").showModal();
+}
+$("cancelMove").onclick=()=>$("choose").close();
+$("seen").onclick=()=>change(active.m.unread?"read":"unread");
+$("flag").onclick=()=>change(active.m.starred?"unstar":"star");
+for (const action of ["Read","Unread","Star","Unstar"]) {
+  $("batch"+action).onclick=()=>change(action.toLowerCase(),undefined,batchItems());
+}
+for (const [id,key] of [["archive","archive"],["restore","inbox"],["junk","junk"]]) {
+  $(id).onclick=()=>change("move",special(key));
+  $("batch"+id[0].toUpperCase()+id.slice(1)).onclick=()=>change("move",special(key),batchItems());
+}
+$("trash").onclick=()=>deleteItems([active.m]);
+$("batchTrash").onclick=()=>deleteItems(batchItems());
+$("move").onclick=()=>moveItems([active.m]);
+$("batchMove").onclick=()=>moveItems(batchItems());
+function resetHeaders() {
+  $("allHeaders").hidden=true;
+  $("allHeaders").textContent="";
+  $("headers").disabled=false;
+  $("headers").textContent="显示所有标头";
+}
+$("headers").onclick=async()=>{
+  if (!$("allHeaders").hidden) return resetHeaders();
+  const pick=selection;
+  $("headers").disabled=true;
+  try {
+    const r=await api("headers",active.key);
+    if (pick!==selection) return;
+    if (r.error) return toast(describe(r.error));
+    $("allHeaders").textContent=r.body+(r.clipped?"\n（标头过长，已截断）":"");
+    $("allHeaders").hidden=false;
+    $("headers").textContent="显示默认标头";
+  } catch {toast(messages.network);}
+  finally {if (pick===selection) $("headers").disabled=false;}
 };
-$("cancelMove").onclick = () => $("choose").close();
-$("doMove").onclick = () => { $("choose").close(); change("move",$("dest").value); };
+$("print").onclick=()=>window.print();
+
+async function manageFolder(action,destination,ticket) {
+  if (changing || !validity) return;
+  const version=revision;
+  changing=true;
+  try {
+    const r=await api("folder",{email,folder,validity,change:action,destination,ticket});
+    if (version!==revision) return;
+    if (r.error) return toast(describe(r.error));
+    if (action==="preview") {
+      if (!r.total) return toast("废纸篓为空。");
+      return confirmAction("清空废纸篓？","将永久删除废纸篓中的 "+r.total+" 封邮件，无法恢复。","永久删除",()=>manageFolder("empty",undefined,r.next));
+    }
+    mutation++;
+    if (action==="rename" || action==="create") folder=destination;
+    if (action==="delete") folder="INBOX";
+    offset=0;
+    resetSearch();
+    await load();
+  } catch {toast(messages.action);}
+  finally {changing=false; flushRefresh();}
+}
+function folderForm(rename) {
+  const version=revision;
+  const i=separator?folder.lastIndexOf(separator):-1;
+  const parent=i<0?"":folder.slice(0,i);
+  $("folderTitle").textContent=rename?"重命名或移动文件夹":"新建文件夹";
+  $("folderInput").setCustomValidity("");
+  $("folderInput").oninput=()=>$("folderInput").setCustomValidity("");
+  $("folderInput").value=rename?folder.slice(i<0?0:i+separator.length):"";
+  $("parentFolder").hidden=!separator;
+  $("parentFolder").replaceChildren(new Option("顶层文件夹",""),...folders.filter(f=>!f.role && (!rename || (f.name!==folder && !f.name.startsWith(folder+separator)))).map(folderOption));
+  $("parentFolder").value=rename?parent:"";
+  $("folderForm").onsubmit=e=>{
+    e.preventDefault();
+    const name=$("folderInput").value.trim(), path=$("parentFolder").value;
+    if (!name || /[*%]/.test(name) || (separator && name.includes(separator))) {
+      $("folderInput").setCustomValidity("请填写名称，避开 *、% 和文件夹分隔符。");
+      return $("folderInput").reportValidity();
+    }
+    const dest=(path?path+separator:"")+name;
+    $("folderDialog").close();
+    if (version===revision && (!rename || dest!==folder)) manageFolder(rename?"rename":"create",dest);
+  };
+  $("folderDialog").showModal();
+  $("folderInput").select();
+}
+$("cancelFolder").onclick=()=>$("folderDialog").close();
+$("createFolder").onclick=()=>folderForm(false);
+$("renameFolder").onclick=()=>folderForm(true);
+$("deleteFolder").onclick=()=>confirmAction("删除空文件夹？","将从 iCloud 删除“"+folder+"”。若仍有邮件或子文件夹，操作会停止。","删除",()=>manageFolder("delete"));
+$("emptyTrash").onclick=()=>manageFolder("preview");
+$("readFolder").onclick=()=>confirmAction("全部标为已读？","这会将当前文件夹中所有页面的未读邮件标为已读，包括筛选范围外的邮件。","全部标为已读",()=>manageFolder("readAll"),false);
 
 function decode(str) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(str);
@@ -1719,17 +2020,17 @@ function updatePage(rows,total,stamp=flagClock) {
     if (model?.attachment) m.attachment = true;
     if (model) m = Object.assign(model,m);
     if (selected && active) updateActions(m);
-    if (b && b.classList.contains("unread")===m.unread &&
+    if (b && b.commands===quickCommands() && b.classList.contains("unread")===m.unread &&
         !!b.querySelector(".star")===m.starred && !!b.querySelector(".paperclip")===!!m.attachment &&
         b.querySelector("time").textContent===dateOf(m)) return b;
     const next = item(m);
     next.classList.toggle("active",selected);
     return next;
   });
-  if (!items.length) notice(filter || search ? "没有符合条件的邮件" : "暂无邮件");
+  if (!items.length) notice(filter || search || fields.since || fields.through ? "没有符合条件的邮件" : "暂无邮件");
   else if (items.length!==old.length || items.some((b,i)=>old[i]!==b)) {
     list.replaceChildren(...items);
-    if (focus) items.find(b=>b.dataset.uid===focus)?.focus({preventScroll:true});
+    if (focus) items.find(b=>b.dataset.uid===focus)?.querySelector(".openRow").focus({preventScroll:true});
     const same = anchor && items.find(b=>b.dataset.uid===anchor.dataset.uid);
     list.scrollTop = same ? list.scrollTop+same.getBoundingClientRect().top-top : scroll;
   }
@@ -1741,6 +2042,7 @@ function updatePage(rows,total,stamp=flagClock) {
 let pageTotal = 0;
 function pageCounts(total,n) {
   pageTotal = total;
+  syncBatch();
   $("count").textContent = total<=30 ? total+" 封邮件" : (offset+1)+" – "+(offset+n)+" / "+total;
   $("prev").hidden = $("next").hidden = total<=30;
   $("prev").disabled = offset===0;
@@ -1757,7 +2059,7 @@ async function refreshList(manual=false,recovery=false) {
   checking = true;
   if (manual) $("refreshBtn").disabled = true;
   try {
-    const r = await api("list",{email,folder,filter,search,offset,background:!manual});
+    const r = await api("list",{email,folder,filter,search,...fields,offset,background:!manual});
     if (version!==revision) return;
     // Changing the selection doesn't obsolete the folder list. A move or
     // flag change does, so coalesce a single fresh read after it settles.
@@ -1778,16 +2080,17 @@ async function refreshList(manual=false,recovery=false) {
     if (r.validity!==validity) return load();
     const rows = r.messages || [];
     if (!rows.length && offset) {offset=Math.max(0,offset-30); return load();}
-    allowMove=!!r.move;
-    allowFlags=!!r.flags;
+
     if (manual && r.folders?.length) {
       folders = r.folders;
       $("folders").replaceChildren(...folders.map(folderOption));
       $("folders").value = folder;
     }
+    listCommands(r);
     lastCheck = Date.now();
     authFailed = false;
     updatePage(rows,r.total || 0,stamp);
+    planNext();
     if (failedRead && failedRead.pick===selection) {
       if (document.querySelector("dialog[open]")) return scheduleRetry();
       const {m,button} = failedRead;

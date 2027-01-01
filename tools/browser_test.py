@@ -152,7 +152,6 @@ def check(p):
     }""")
     assert p.locator(".message").count() == 3 and p.locator(".active").count()
     run("delete mock.change")
-    p.click("#more")
     p.click("#trash")
     wait("!changing && pageTotal===2 && !active")
     assert not run("calls.some(x=>x.op==='list')")
@@ -202,6 +201,93 @@ def check(p):
     assert run("overLimit")
     print("Approximate sizes warn, known oversized attachments stop before download")
 
+    # Exercise the real controls against a synthetic account. Never contact IMAP.
+    run("""async () => {
+      $("write").close();
+      mock={};
+      folder="INBOX";
+      offset=0;
+      resetSearch();
+      listing=()=>({validity:7,move:true,flags:true,star:true,separator:"/",
+        purge:folder==="Trash",total:65,
+        messages:Array.from({length:Math.min(30,65-offset)},(_,i)=>({
+          uid:65-offset-i,unread:true,date:1700000000,subject:"Project "+(65-offset-i),
+          from:"writer@example.org",starred:false})),
+        folders:[{role:"inbox",name:"INBOX"},{role:"trash",name:"Trash"},
+          {role:"archive",name:"Archive"},{role:"junk",name:"Junk"},{role:"",name:"Work"}]});
+      mock.headers=()=>({body:"From: <script>hidden()</script>"});
+      mock.folder=q=>q.change==="preview"?{total:65,next:"one-use-ticket"}:{};
+      calls=[];
+      await load();
+    }""")
+    wait('calls.some(c=>c.op==="pageHint" && c.offset===30 && c.validity===7)')
+    assert not run('calls.some(c=>["read","pictures","change"].includes(c.op))')
+    p.click("#next")
+    wait("offset===30 && validity===7")
+    assert run('calls.some(c=>c.op==="list" && c.offset===30 && c.validity===7 && c.page)')
+    p.click("#prev")
+    wait("offset===0 && validity===7")
+    p.click("#searchBtn")
+    p.click("#advanced summary")
+    p.select_option("#scope","Body")
+    p.fill("#since","2027-01-01")
+    p.fill("#through","2027-01-02")
+    p.fill("#query","meeting")
+    p.click('#find button[type="submit"]')
+    assert run('calls.some(c=>c.scope==="Body" && c.since==="2027-01-01" && c.through==="2027-01-02")')
+    p.click("#searchBtn")
+    p.locator(".message").first.click(modifiers=["Control"])
+    assert run('selecting && checked.has(65)')
+    p.click("#selectBtn")
+    p.locator(".message").first.hover()
+    p.locator(".deleteQuick").first.click()
+    assert run('calls.some(c=>c.op==="change" && c.destination==="Trash" && c.uid===65)')
+    assert not run('calls.some(c=>c.op==="read")')
+    p.click("#selectBtn")
+    p.locator(".pickRow").first.check()
+    p.locator(".pickRow").nth(2).check()
+    p.click("#batchMore")
+    p.click("#batchStar")
+    assert run('calls.some(c=>c.change==="star" && c.uid===65 && c.uids.join()==="63")')
+    assert p.locator(".message .star").count()==2
+    p.click("#selectBtn")
+    p.check("#allRows")
+    p.click("#batchArchive")
+    assert run('calls.some(c=>c.destination==="Archive" && c.uids.length===29)')
+    wait("!changing && !checking")
+    p.locator(".openRow").first.click()
+    assert p.is_visible("#trash") and p.is_visible("#archive")
+    p.click("#more")
+    p.click("#headers")
+    assert '<script>' in p.inner_text("#allHeaders") and not p.locator("#allHeaders script").count()
+    p.click("#more")
+    p.click("#junk")
+    assert run('calls.some(c=>c.destination==="Junk")')
+    p.select_option("#folders","Junk")
+    p.locator(".openRow").first.click()
+    assert p.inner_text("#restore")=="非垃圾邮件"
+    p.click("#restore")
+    assert run('calls.some(c=>c.destination==="INBOX")')
+    p.select_option("#folders","Trash")
+    p.locator(".openRow").first.click()
+    p.click("#trash")
+    p.click("#actionCancel")
+    assert not run('calls.some(c=>c.change==="purge")')
+    p.click("#trash")
+    p.click("#actionOK")
+    assert run('calls.some(c=>c.change==="purge" && c.folder==="Trash")')
+    p.click("#folderBtn")
+    p.click("#emptyTrash")
+    assert "65" in p.inner_text("#actionInfo")
+    p.click("#actionOK")
+    assert run('calls.some(c=>c.change==="empty" && c.ticket==="one-use-ticket")')
+    p.select_option("#folders","Work")
+    p.click("#folderBtn")
+    p.click("#renameFolder")
+    p.fill("#folderInput","Other")
+    p.click("#folderForm button.primary")
+    assert run('calls.some(c=>c.change==="rename" && c.destination==="Other")')
+    print("Pagination hints, quick actions, multi-select, headers, junk, restore, confirmed purge and folders passed")
 
 
 def check_reader(p):

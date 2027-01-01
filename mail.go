@@ -25,6 +25,8 @@ const (
 )
 
 type mailbox struct {
+	afterTask        func()
+	separator        string
 	download         *downloadStream
 	c                *imapclient.Client
 	conn             net.Conn
@@ -99,25 +101,46 @@ func (m *mailbox) query(q request) (response, error) {
 		m.cache.folder == q.Folder && m.c.Mailbox() != nil && m.readyToRead(q.UID) {
 		return m.read(q, m.cache.readOnly)
 	}
+	if q.paging() {
+		m.idle()
+		if r, ok := m.cachedPage(q); ok {
+			return r, nil
+		}
+	}
 	m.finish()
+	if q.paging() {
+		if r, ok := m.cachedPage(q); ok {
+			return r, nil
+		}
+	}
 	stop := time.AfterFunc(timeout, func() { m.conn.Close() })
 	defer stop.Stop()
+	if q.Op == "folder" {
+		return m.manage(q)
+	}
 	if q.Op == "change" {
-		if len(m.folders) == 0 && q.Change == "move" {
+		if len(m.folders) == 0 && (q.Change == "move" || q.Change == "purge") {
 			m.discover()
 		}
 		return m.change(q)
 	}
 	var discovered func()
-	if q.Op == "list" && (len(m.folders) == 0 || (q.Offset == 0 && q.Filter == "" && q.Search == "" && !q.Background)) {
+	if q.Op == "list" && (len(m.folders) == 0 || (!q.paging() && !q.Background)) {
 		discovered = m.beginDiscovery()
 	}
-	box, err := m.selectFolder(q.Folder, q.Op == "list")
+	reuse := q.paging() && len(m.folders) > 0 && m.cache.validity == q.Validity && time.Now().Before(m.cache.page.until)
+	box, err := m.selectFolder(q.Folder, q.Op == "list" && !reuse)
 	if discovered != nil {
 		discovered()
 	}
 	if err != nil {
 		return response{}, err
+	}
+	if q.Op == "headers" {
+		if box.UIDValidity != q.Validity {
+			return response{}, errMissing
+		}
+		return m.headers(q.UID)
 	}
 	if q.Op == "read" || q.Op == "download" {
 		if box.UIDValidity != q.Validity {
@@ -127,32 +150,27 @@ func (m *mailbox) query(q request) (response, error) {
 	}
 	total := box.NumMessages
 	var uids []imap.UID
-	filtered := q.Search != "" || q.Filter != ""
-	if filtered && total > 0 {
-		var criteria imap.SearchCriteria
-		if q.Filter == "unread" {
-			criteria.NotFlag = []imap.Flag{imap.FlagSeen}
+	filtered := q.filtered()
+	if filtered {
+		criteria, ok := q.searchCriteria()
+		if !ok {
+			return fail("input"), nil
 		}
-		if q.Filter == "starred" {
-			criteria.Flag = []imap.Flag{imap.FlagFlagged}
-		}
-		if q.Search != "" {
-			match := func(k string) imap.SearchCriteria {
-				return imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: k, Value: q.Search}}}
+		if total > 0 {
+			data, err := m.c.UIDSearch(&criteria, nil).Wait()
+			if err != nil {
+				return response{}, err
 			}
-			pair := func(a, b string) imap.SearchCriteria {
-				return imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{match(a), match(b)}}}
-			}
-			criteria.Or = [][2]imap.SearchCriteria{{pair("From", "Subject"), pair("To", "Cc")}}
+			uids = data.AllUIDs()
+			total = uint32(len(uids))
 		}
-		data, err := m.c.UIDSearch(&criteria, nil).Wait()
-		if err != nil {
-			return response{}, err
-		}
-		uids = data.AllUIDs()
-		total = uint32(len(uids))
 	}
-	r := response{Total: total, Validity: box.UIDValidity, Folders: m.folders, Flags: slices.Contains(box.Flags, imap.FlagSeen), Move: m.c.Caps().Has(imap.CapMove)}
+	r := m.listResponse(box, total)
+	// A background flag check may keep other pages only while the
+	// selected generation, count and UIDNEXT are all unchanged.
+	if !q.paging() && (filtered || !q.Background || box.UIDNext == 0 || box.UIDNext != m.cache.page.next || total != m.cache.page.total) {
+		m.cache.pages = nil
+	}
 	if q.Offset >= total {
 		m.cache.entries = nil
 		m.cache.sizes = nil
@@ -175,12 +193,7 @@ func (m *mailbox) query(q request) (response, error) {
 	page := m.cache.page
 	minimal := !filtered && box.UIDNext != 0 && page.next == box.UIDNext && page.total == total && page.offset == q.Offset && len(page.rows) == int(end-start)
 	fetch := func(full bool) ([]*imapclient.FetchMessageBuffer, error) {
-		opt := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: full, Envelope: full, InternalDate: full}
-		if full {
-			// Ask for the MIME tree in the same round trip. No file contents
-			// or external images are fetched for the attachment indicator.
-			opt.BodyStructure = &imap.FetchItemBodyStructure{Extended: true}
-		}
+		opt := listOptions(full)
 		items, err := m.c.Fetch(nums, opt).Collect()
 		if full && err != nil {
 			// Some IMAP servers reject BODYSTRUCTURE on malformed mail.
@@ -206,6 +219,77 @@ func (m *mailbox) query(q request) (response, error) {
 			return response{}, err
 		}
 	}
+	r.Messages = decodeRows(items, page, minimal)
+	if !filtered {
+		if !q.paging() && m.cache.page.offset == q.Offset {
+			m.cache.entries = slices.DeleteFunc(m.cache.entries, func(b cachedLetter) bool {
+				_, wasHere := m.cache.page.rows[b.uid]
+				return wasHere && !slices.ContainsFunc(r.Messages, func(row summary) bool { return row.UID == b.uid })
+			})
+		}
+		m.cache.page = newPage(box.UIDNext, total, q.Offset, slices.Clone(r.Messages))
+		m.cache.keepPage(m.cache.page)
+	} else {
+		m.cache.page = summaryPage{}
+	}
+	m.activate(r.Messages, true)
+	return r, nil
+}
+
+func (q request) filtered() bool {
+	return q.Search != "" || q.Filter != "" || q.Since != "" || q.Through != ""
+}
+
+func (q request) searchCriteria() (imap.SearchCriteria, bool) {
+	var c imap.SearchCriteria
+	if q.Filter == "unread" {
+		c.NotFlag = []imap.Flag{imap.FlagSeen}
+	}
+	if q.Filter == "starred" {
+		c.Flag = []imap.Flag{imap.FlagFlagged}
+	}
+	for _, target := range []struct {
+		str string
+		dst *time.Time
+	}{{q.Since, &c.Since}, {q.Through, &c.Before}} {
+		if target.str == "" {
+			continue
+		}
+		date, err := time.Parse(time.DateOnly, target.str)
+		if err != nil || date.Year() < 1 || date.Year() > 9998 {
+			return c, false
+		}
+		if target.dst == &c.Before {
+			date = date.AddDate(0, 0, 1)
+		}
+		*target.dst = date
+	}
+	if !c.Before.IsZero() && !c.Since.Before(c.Before) {
+		return c, false
+	}
+	if q.Search != "" {
+		match := func(k string) imap.SearchCriteria {
+			return imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: k, Value: q.Search}}}
+		}
+		switch q.Scope {
+		case "From", "Subject", "To", "Cc":
+			c.Header = match(q.Scope).Header
+		case "Body":
+			c.Body = []string{q.Search}
+		case "":
+			pair := func(a, b string) imap.SearchCriteria {
+				return imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{match(a), match(b)}}}
+			}
+			c.Or = [][2]imap.SearchCriteria{{pair("From", "Subject"), pair("To", "Cc")}}
+		default:
+			return c, false
+		}
+	}
+	return c, true
+}
+
+func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minimal bool) []summary {
+	var r response
 	for _, item := range items {
 		if minimal {
 			row := page.rows[uint32(item.UID)]
@@ -242,33 +326,25 @@ func (m *mailbox) query(q request) (response, error) {
 		})
 	}
 	slices.SortFunc(r.Messages, func(a, b summary) int { return int(b.UID) - int(a.UID) })
-	// Reconcile flags, including changes from another device. Discard
-	// bodies outside the refreshed page, e.g. moved or deleted messages.
-	m.cache.entries = slices.DeleteFunc(m.cache.entries, func(b cachedLetter) bool {
-		return !slices.ContainsFunc(r.Messages, func(row summary) bool { return row.UID == b.uid })
-	})
-	m.cache.sizes = make(map[uint32]int64, len(r.Messages))
+	return r.Messages
+}
+
+func (m *mailbox) activate(rows []summary, fresh bool) {
+	m.cache.sizes = make(map[uint32]int64, len(rows))
 	m.cache.plans = make(map[uint32][]sectionPart)
-	if !filtered {
-		m.cache.page = summaryPage{next: box.UIDNext, total: total, offset: q.Offset, rows: make(map[uint32]summary, len(r.Messages))}
-	}
-	for _, row := range r.Messages {
+	for _, row := range rows {
 		m.cache.sizes[row.UID] = row.size
 		if len(row.parts) > 0 {
 			m.cache.plans[row.UID] = row.parts
 		}
-		if !filtered {
-			m.cache.page.rows[row.UID] = row
-		}
-		if b := m.cache.find(row.UID); b != nil {
+		if b := m.cache.find(row.UID); fresh && b != nil {
 			b.claim = nil
 			b.seen = !row.Unread
 		}
 	}
-	if box.UIDValidity != 0 && m.cacheableFolder(q.Folder) {
-		m.warm(r.Messages)
+	if m.cache.validity != 0 && m.cacheableFolder(m.cache.folder) && m.pending == nil && len(m.acknowledgements) == 0 {
+		m.warm(rows)
 	}
-	return r, nil
 }
 
 func short(s string, n int) string {

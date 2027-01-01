@@ -1,3 +1,31 @@
+# MAIL 1.11 翻页和打开邮件
+
+使用同一台 Linux 测试机和 95 封合成邮件，每次模拟 IMAP 往返等待 120 毫秒，传输速率为 4 MiB/s。下表为各版本运行 5 次的中位数，单位为毫秒。计时从本机程序收到请求开始，到返回列表或已解析正文为止。包含序列化，不包含浏览器绘制、外部图片、连接和登录时间。
+
+| 操作 | 1.10.2 | 1.11.0 |
+| --- | ---: | ---: |
+| 首次获取列表 | 248.08 | 245.10 |
+| 在某封邮件悬停后打开相邻一封 | 141.88 | 0.87 |
+| 切换到下一页 | 245.79 | 0.20 |
+| 立即打开下一页的第一封 | 219.91 | 0.88 |
+| 返回上一页 | 245.72 | 0.74 |
+| 重新打开上一页读过的邮件 | 356.85 | 1.12 |
+
+这里测量的是**预取完成后**的等待时间。测试在各步骤间留出了约 400 至 500 毫秒供后台准备。新版用空闲时间提前取回数据，增加了一部分网络流量。第一次打开、快速连续翻页、搜索、缓存过期、大邮件、服务器响应较慢时，仍可能等待网络。未经真实 iCloud 账户测速。
+
+- 参考 [Mailspring 的正文缓存](https://github.com/Foundry376/Mailspring/blob/0c27be2da5cba18e03b258ac399b6a049c0face4/app/src/flux/stores/message-store.ts#L322-L346)和[列表快捷操作](https://github.com/Foundry376/Mailspring/blob/0c27be2da5cba18e03b258ac399b6a049c0face4/app/internal_packages/thread-list/lib/thread-list-quick-actions.tsx)，复用已读过的正文，并允许不打开邮件直接操作。
+- 参考 [Proton Mail 的列表预加载](https://github.com/ProtonMail/WebClients/blob/eda401b23cb2edbc4721c9bff401e7960bb36a5b/applications/mail/src/app/hooks/mailbox/usePreLoadElements.ts#L23-L70)和[阅读位置预取](https://github.com/ProtonMail/WebClients/blob/eda401b23cb2edbc4721c9bff401e7960bb36a5b/applications/mail/src/app/hooks/conversation/useCategoryViewConversationPrefetch.ts)，优先获取可能马上要读的邮件，跳过已缓存内容。
+- MAIL 用自己的 Go IMAP 逻辑实现。缓存只留在本机进程内，按连接、文件夹和 UIDVALIDITY 隔离。普通列表最多保留 3 页、每页 30 封、有效期 60 秒。移动或删除后作废旧分页。预取正文使用 BODY.PEEK，外部图片只在实际阅读时请求。
+
+复测时，在两个独立的源码目录中使用 1.11.0 的 comparison_test.go。旧版设置 MAIL_BASELINE=1 跳过尚未支持的下一页提示。
+
+```sh
+# v1.10.2
+MAIL_PAGES=1 MAIL_BASELINE=1 go test -tags measure -run '^TestCompare$' -v -count=5 .
+# v1.11.0
+MAIL_PAGES=1 go test -tags measure -run '^TestCompare$' -v -count=5 .
+```
+
 # MAIL 1.10 转发附件测试
 
 在同一台 Linux 测试机上，用脚本模拟 Edge 的本机消息协议，转发一个 14,000,000 字节的合成文件。两个版本各运行 3 次。每次都在模拟发送端逐字节核对附件。

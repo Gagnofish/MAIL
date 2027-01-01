@@ -30,12 +30,16 @@ type cachedLetter struct {
 	until time.Time
 }
 type summaryPage struct {
+	until         time.Time
+	messages      []summary
 	next          imap.UID
 	total, offset uint32
 	rows          map[uint32]summary
 }
 type readingCache struct {
+	trash    *trashSnapshot
 	page     summaryPage
+	pages    []summaryPage
 	folder   string
 	validity uint32
 	readOnly bool
@@ -80,7 +84,7 @@ func (c *readingCache) find(uid uint32) *cachedLetter {
 func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, error) {
 	if !refresh && m.cache.folder == name && m.cache.validity != 0 {
 		if cur := m.c.Mailbox(); cur != nil && cur.Name == name {
-			return &imap.SelectData{UIDValidity: m.cache.validity, ReadOnly: m.cache.readOnly, Flags: cur.Flags}, nil
+			return &imap.SelectData{NumMessages: cur.NumMessages, UIDNext: m.cache.page.next, UIDValidity: m.cache.validity, ReadOnly: m.cache.readOnly, Flags: cur.Flags, PermanentFlags: cur.PermanentFlags}, nil
 		}
 	}
 	// SELECT itself does not change any message flags. Use PEEK for both
@@ -144,13 +148,21 @@ func (m *mailbox) finish() {
 			m.warmed = nil
 		}
 		m.pending = nil
+		if m.afterTask != nil {
+			m.afterTask()
+			m.afterTask = nil
+		}
 	}
 	for _, task := range m.acknowledgements {
 		<-task.done
 	}
 	m.acknowledgements = nil
 	for i := range m.cache.entries {
-		m.cache.entries[i].reconcile()
+		b := &m.cache.entries[i]
+		if b.claim != nil {
+			b.reconcile()
+			m.cache.updateFlag(b.uid, "read", b.seen)
+		}
 	}
 }
 func (b *cachedLetter) reconcile() {
@@ -169,28 +181,41 @@ func (m *mailbox) cacheableFolder(name string) bool {
 	return name != "" && (name == "INBOX" || name == m.find("sent") || name == m.find("archive"))
 }
 
-// A deliberate hover or keyboard focus can bring one more small body
+// A deliberate hover or keyboard focus can bring nearby small bodies
 // into the same short-lived cache. Ignore hints while IMAP is busy.
 func (m *mailbox) hint(q request) {
 	if m.cache.folder != q.Folder || m.cache.validity != q.Validity || !m.cacheableFolder(q.Folder) {
 		return
 	}
+	if len(q.UIDs) > 5 || !m.idle() {
+		return
+	}
+	rows := []summary{{UID: q.UID, size: m.cache.sizes[q.UID]}}
+	for _, uid := range q.UIDs {
+		if uid != 0 && !slices.ContainsFunc(rows, func(r summary) bool { return r.UID == uid }) {
+			rows = append(rows, summary{UID: uid, size: m.cache.sizes[uid]})
+		}
+	}
+	m.warmBodies(rows, 256<<10)
+}
+
+func (m *mailbox) idle() bool {
 	if m.pending != nil {
 		select {
 		case <-m.pending.done:
 		default:
-			return
+			return false
 		}
 	}
 	for _, task := range m.acknowledgements {
 		select {
 		case <-task.done:
 		default:
-			return
+			return false
 		}
 	}
 	m.finish()
-	m.warmBodies([]summary{{UID: q.UID, size: m.cache.sizes[q.UID]}}, 256<<10)
+	return true
 }
 
 func (m *mailbox) warm(rows []summary) {
@@ -333,7 +358,12 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	if q.Op != "read" || r.Error != "" {
 		return r, nil
 	}
-	b.reconcile()
+	if b.claim != nil {
+		b.reconcile()
+		if b.claim == nil {
+			m.cache.updateFlag(b.uid, "read", b.seen)
+		}
+	}
 	if b.claim != nil {
 		r.syncSeen = b.claim
 		return r, nil
@@ -360,6 +390,7 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 	} else {
 		r.syncSeen = m.background(setSeen().Close)
 	}
+	m.cache.updateFlag(b.uid, "read", true)
 	b.claim = r.syncSeen
 	m.acknowledgements = append(m.acknowledgements, r.syncSeen)
 	return r, nil

@@ -19,6 +19,7 @@ import (
 func TestCompare(t *testing.T) {
 	const delay = 120 * time.Millisecond
 	const rate = 4 << 20
+	pages := os.Getenv("MAIL_PAGES") != ""
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -78,9 +79,18 @@ func TestCompare(t *testing.T) {
 			case strings.HasPrefix(cmd, "LIST "):
 				fmt.Fprint(&out, "* LIST () \"/\" \"INBOX\"\r\n")
 			case strings.HasPrefix(cmd, "SELECT "), strings.HasPrefix(cmd, "EXAMINE "):
-				fmt.Fprint(&out, "* 9 EXISTS\r\n* FLAGS (\\Seen \\Flagged)\r\n* OK [UIDVALIDITY 123] valid\r\n* OK [UIDNEXT 10] next\r\n")
-			case strings.HasPrefix(cmd, "FETCH 1:9 "):
-				for i := 1; i <= 9; i++ {
+				count := 9
+				if pages {
+					count = 95
+				}
+				fmt.Fprintf(&out, "* %d EXISTS\r\n* FLAGS (\\Seen \\Flagged)\r\n* OK [UIDVALIDITY 123] valid\r\n* OK [UIDNEXT %d] next\r\n", count, count+1)
+			case strings.HasPrefix(cmd, "FETCH "):
+				var lo, hi int
+				if _, err := fmt.Sscanf(cmd, "FETCH %d:%d ", &lo, &hi); err != nil || lo < 1 || hi > 95 {
+					t.Errorf("bad page %s", cmd)
+					return
+				}
+				for i := lo; i <= hi; i++ {
 					size := len(raw)
 					if i == 1 {
 						size = len(long)
@@ -165,6 +175,44 @@ func TestCompare(t *testing.T) {
 			t.Fatalf("%s content missing", label)
 		}
 		t.Logf("METRIC %s %.2f", label, ms)
+	}
+	if pages {
+		// Exercise the same UI actions in an older checkout via JSON.
+		// Unknown request fields are ignored by its Go request type.
+		hints := func(s string) request {
+			var q request
+			if err := json.Unmarshal([]byte(s), &q); err != nil {
+				t.Fatal(err)
+			}
+			return q
+		}
+		legacy := os.Getenv("MAIL_BASELINE") != ""
+		if !legacy {
+			call(request{Op: "pageHint", Offset: 30})
+		}
+		time.Sleep(500 * time.Millisecond)
+		call(hints(`{"op":"hint","uid":82,"uids":[81,80,83]}`))
+		time.Sleep(400 * time.Millisecond)
+		open("neighbor", 81)
+		time.Sleep(450 * time.Millisecond)
+		if !legacy {
+			call(request{Op: "pageHint", Offset: 30, Background: true})
+		}
+		time.Sleep(500 * time.Millisecond)
+		page := func(label string, query string, first uint32) {
+			ms, r := call(hints(query))
+			if len(r.Messages) != 30 || r.Messages[0].UID != first {
+				t.Fatal("incorrect page")
+			}
+			t.Logf("METRIC %s %.2f", label, ms)
+		}
+		page("next", `{"op":"list","offset":30,"page":true}`, 65)
+		open("firstOnNext", 65)
+		time.Sleep(400 * time.Millisecond)
+		page("previous", `{"op":"list","page":true}`, 95)
+		open("backToBody", 81)
+		time.Sleep(400 * time.Millisecond)
+		return
 	}
 	open("ready", 9)
 	open("rapid", 8)
