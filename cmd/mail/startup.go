@@ -98,8 +98,8 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	// A serial server must see both ranges and the newest PEEK before
 	// enumerating folders. Do not block the first screen on the LIST write.
 	queued := make(chan struct{})
-	m.applyFolders, m.foldersDone = m.startDiscovery(queued)
-	m.startStructures(r.Messages, trees, queued)
+	beforeList := m.startStructures(r.Messages, trees, queued)
+	m.applyFolders, m.foldersDone = m.startDiscovery(queued, beforeList)
 	r.Partial = true
 	return r, nil
 }
@@ -226,10 +226,13 @@ func (m *mailbox) expand(q request) response {
 // UIDs can be fetched immediately. Retry missing trees only once both
 // PEEK commands have finished, so FETCH responses are never ambiguous.
 type structureBatch struct {
-	ids   imap.UIDSet
-	tail  *inboxTail
-	task  *imapTask
-	items []*imapclient.FetchMessageBuffer
+	ids     imap.UIDSet
+	tail    *inboxTail
+	task    *imapTask
+	items   []*imapclient.FetchMessageBuffer
+	leading uint32
+	cost    int64
+	letter  *cachedLetter
 }
 
 func (b *structureBatch) covers(uid imap.UID) bool {
@@ -237,10 +240,68 @@ func (b *structureBatch) covers(uid imap.UID) bool {
 		slices.ContainsFunc(b.tail.rows, func(r summary) bool { return r.UID == uint32(uid) }))
 }
 
-func (m *mailbox) startStructures(rows []summary, trees warmTrees, foldersQueued <-chan struct{}) {
+// For a large newest message, request its structure separately. If the
+// display parts fit the remaining startup allowance, queue only those
+// parts before the directory listing. No fallback to an entire message.
+func (m *mailbox) startFirstStructure(row summary) <-chan struct{} {
+	budget := int64(warmBudget)
+	for _, id := range m.warming {
+		budget -= m.cache.sizes[uint32(id)]
+	}
+	uid := imap.UID(row.UID)
+	b := &structureBatch{ids: imap.UIDSetNum(uid), leading: row.UID}
+	queued := make(chan struct{})
+	b.task = m.background(func() error {
+		items, err := m.c.Fetch(b.ids, &imap.FetchOptions{
+			UID: true, BodyStructure: &imap.FetchItemBodyStructure{Extended: true},
+		}).Collect()
+		if err != nil || len(items) != 1 || items[0].UID != uid {
+			close(queued)
+			return err
+		}
+		b.items = items
+		parts := knownPlan(items[0].BodyStructure, row.size)
+		cost := sectionCost(parts)
+		if cost == 0 || cost > budget {
+			close(queued)
+			return nil
+		}
+		b.cost = cost
+		cmd := m.requestSections(uid, displaySections(parts))
+		close(queued)
+		if letter := collectDisplay(uid, parts, cmd); letter != nil && len(letter.raw) <= hintLimit {
+			letter.ready = &preparedLetter{}
+			letter.until = time.Now().Add(keepFor)
+			b.letter = letter
+			prepareRecent([]cachedLetter{*letter})
+		}
+		return nil
+	})
+	m.cache.structures = append(m.cache.structures, b)
+	return queued
+}
+
+// A foreground click on the newest large message must join this PEEK,
+// even if the read-only helper is already available. The next merge
+// removes a completed batch before the reader looks for the body again.
+func (m *mailbox) firstStructureWait(uid uint32) <-chan struct{} {
+	for _, b := range m.cache.structures {
+		if b.leading != 0 && b.leading == uid {
+			return b.task.done
+		}
+	}
+	return nil
+}
+
+func (m *mailbox) startStructures(rows []summary, trees warmTrees, foldersQueued <-chan struct{}) <-chan struct{} {
 	var cold, warming imap.UIDSet
-	for _, row := range rows {
+	var beforeList <-chan struct{}
+	for i, row := range rows {
 		if row.parts != nil {
+			continue
+		}
+		if i == 0 && trees != nil && row.size >= splitThreshold && m.cache.find(row.UID) == nil {
+			beforeList = m.startFirstStructure(row)
 			continue
 		}
 		uid := imap.UID(row.UID)
@@ -299,6 +360,7 @@ func (m *mailbox) startStructures(rows []summary, trees warmTrees, foldersQueued
 	}
 	start(cold, nil, m.tail)
 	start(warming, m.pending, nil)
+	return beforeList
 }
 
 func (m *mailbox) structureWait(uid uint32) <-chan struct{} {
@@ -341,6 +403,16 @@ func (m *mailbox) mergeStructures() {
 		for _, item := range b.items {
 			if b.covers(item.UID) {
 				m.cache.setStructure(uint32(item.UID), item.BodyStructure)
+			}
+		}
+		if _, ok := m.cache.page.rows[b.leading]; ok && b.cost != 0 {
+			if m.cache.tried == nil {
+				m.cache.tried = make(map[uint32]bool)
+			}
+			m.cache.tried[b.leading] = true
+			m.cache.aheadCount += b.cost
+			if b.letter != nil && m.cache.find(b.leading) == nil && m.seenWait(b.leading) == nil {
+				m.cache.remember(*b.letter)
 			}
 		}
 		return true
@@ -400,6 +472,23 @@ func (m *mailbox) aheadFrom(q request, source *mailbox) response {
 		m.cache.aheadCount += r.size
 		if len(group) >= width {
 			break
+		}
+	}
+	// A prepared next page already supplies its first UID and exact size.
+	// Share an ordinary fast PEEK instead of racing a second background
+	// request for that message. Keep current-page rows and both byte caps.
+	if q.Background && !q.filtered() && width == 4 && len(group) > 0 && p.total-p.offset > pageSize {
+		next := q
+		next.Offset += pageSize
+		if page, ok := m.pageFor(next); ok && page.next == p.next && len(page.messages) > 0 {
+			row := page.messages[0]
+			if row.UID > 0 && row.UID < p.messages[len(p.messages)-1].UID && row.size > 0 && row.size <= warmLimit &&
+				size+row.size <= warmBudget && m.cache.aheadCount+row.size <= aheadBudget &&
+				!m.cache.tried[row.UID] && m.cache.find(row.UID) == nil && m.seenWait(row.UID) == nil {
+				m.cache.tried[row.UID] = true
+				m.cache.aheadCount += row.size
+				group = append(group, row)
+			}
 		}
 	}
 	if len(group) == 0 {

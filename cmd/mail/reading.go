@@ -371,12 +371,23 @@ type warmTrees map[imap.UID]*imapclient.FetchMessageBuffer
 func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool, trees warmTrees) {
 	var ids []imap.UID
 	var total int64
-	for _, row := range rows {
+	firstLimit := limit
+	for i, row := range rows {
 		if len(ids) >= warmCount {
 			break
 		}
-		if row.UID == 0 || row.size <= 0 || row.size > limit || total+row.size > warmBudget || m.cache.find(row.UID) != nil || m.seenWait(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
+		// A medium-sized first message would otherwise wait behind LIST
+		// and the attachment summaries. Use the existing hover allowance
+		// for this UID alone, still within the same total byte budget.
+		maxSize := limit
+		if trees != nil && i == 0 && row.size > limit {
+			maxSize = hintLimit
+		}
+		if row.UID == 0 || row.size <= 0 || row.size > maxSize || total+row.size > warmBudget || m.cache.find(row.UID) != nil || m.seenWait(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
 			continue
+		}
+		if len(ids) == 0 {
+			firstLimit = maxSize
 		}
 		ids = append(ids, imap.UID(row.UID))
 		total += row.size
@@ -403,9 +414,11 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 	// neither a large first literal nor an out-of-order reply can block
 	// the other. Their UID sets and signal channels are disjoint.
 	var first *imapTask
-	if prioritize && ids[0] != slices.Min(ids) {
-		cmd := source.fetchBodyGroup(imap.UIDSetNum(ids[0]), limit, trees != nil)
-		first = source.background(func() error { return collectWarm(cmd, ids[:1], limit, results, signals, trees) })
+	if len(ids) == 1 {
+		limit = firstLimit
+	} else if firstLimit != limit || prioritize && ids[0] != slices.Min(ids) {
+		cmd := source.fetchBodyGroup(imap.UIDSetNum(ids[0]), firstLimit, trees != nil)
+		first = source.background(func() error { return collectWarm(cmd, ids[:1], firstLimit, results, signals, trees) })
 	}
 	rest := ids
 	if first != nil {

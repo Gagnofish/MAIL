@@ -54,11 +54,11 @@ func (m *mailbox) discover() { m.beginDiscovery()() }
 // waiting for either reply. Drain LIST concurrently for large folder sets.
 func (m *mailbox) beginDiscovery() func() {
 	queued := make(chan struct{})
-	apply, _ := m.startDiscovery(queued)
+	apply, _ := m.startDiscovery(queued, nil)
 	<-queued
 	return apply
 }
-func (m *mailbox) startDiscovery(queued chan<- struct{}) (func(), <-chan struct{}) {
+func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struct{}) (func(), <-chan struct{}) {
 	var options *imap.ListOptions
 	caps := m.c.Caps()
 	if caps.Has(imap.CapListExtended) {
@@ -75,6 +75,14 @@ func (m *mailbox) startDiscovery(queued chan<- struct{}) (func(), <-chan struct{
 	var err error
 	done := make(chan struct{})
 	go func() {
+		// Let a selective PEEK get ahead of LIST on a serial server. A slow
+		// MIME tree must never hold up folder discovery indefinitely.
+		if beforeList != nil {
+			select {
+			case <-beforeList:
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
 		cmd := m.c.List("", "*", options)
 		close(queued)
 		boxes, err = cmd.Collect()

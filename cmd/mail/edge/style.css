@@ -292,6 +292,7 @@ body:has(#auth[open]) .panel{visibility:hidden}
 #authEmail{font-size:13px;color:var(--muted);text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 #auth p{font-size:13px;line-height:1.75;color:var(--muted);margin:14px 0 8px}
 #auth a{font-size:13px}
+svg.external{width:.85em;height:.85em;margin-inline-start:.3em;vertical-align:-.04em}
 #auth .buttons{margin-top:24px;gap:10px}
 #auth .buttons button{flex:1;min-height:36px}
 #cancelAuth{border:1px solid var(--border)}

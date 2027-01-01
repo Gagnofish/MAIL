@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	mailHost         = "imap.mail.me.com"
-	pageSize  uint32 = 30
-	rawLimit         = 20 << 20
-	textLimit        = 135000
+	mailHost        = "imap.mail.me.com"
+	pageSize uint32 = 30
+	rawLimit        = 20 << 20
+	// Measured in UTF-8 bytes. Leave room in the 500,000-byte composer
+	// for forwarding details even when the original contains CJK text.
+	textLimit = 384 << 10
 )
 
 type mailbox struct {
@@ -199,6 +201,7 @@ func (m *mailbox) query(q request) (response, error) {
 	}
 	total := box.NumMessages
 	var uids []imap.UID
+	var checked summaryPage
 	filtered := q.filtered()
 	if filtered {
 		criteria, ok := q.searchCriteria()
@@ -206,11 +209,10 @@ func (m *mailbox) query(q request) (response, error) {
 			return fail("input"), nil
 		}
 		if total > 0 || searchSelected {
-			data, err := m.c.UIDSearch(&criteria, nil).Wait()
+			uids, checked, err = m.searchWithPage(q, &criteria, searchSelected)
 			if err != nil {
 				return response{}, err
 			}
-			uids = data.AllUIDs()
 			total = uint32(len(uids))
 		}
 	}
@@ -219,6 +221,10 @@ func (m *mailbox) query(q request) (response, error) {
 	// selected generation, count and UIDNEXT are all unchanged.
 	if !q.paging() && (filtered || !q.Background || box.UIDNext == 0 || box.UIDNext != m.cache.page.next || total != m.cache.page.total) {
 		m.cache.pages = nil
+	}
+	if checked.rows != nil {
+		m.cache.keepPage(checked)
+		m.applySeen(checked.messages)
 	}
 	if q.Offset >= total {
 		if !filtered && total == 0 {
@@ -233,6 +239,12 @@ func (m *mailbox) query(q request) (response, error) {
 	start := end - min(end, pageSize)
 	var nums imap.NumSet
 	if filtered {
+		if matches := checked.matching(uids[start:end]); matches != nil {
+			r.Messages = matches
+			m.cache.page = summaryPage{}
+			m.activate(matches, true)
+			return r, nil
+		}
 		nums = imap.UIDSetNum(uids[start:end]...)
 	} else {
 		var set imap.SeqSet
@@ -263,10 +275,7 @@ func (m *mailbox) query(q request) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
-	if minimal && (len(items) != len(page.rows) || slices.ContainsFunc(items, func(item *imapclient.FetchMessageBuffer) bool {
-		_, known := page.rows[uint32(item.UID)]
-		return !known
-	})) {
+	if minimal && !m.validSnapshot(page, items) {
 		minimal = false
 		items, err = fetch(true)
 		if err != nil {
@@ -284,6 +293,9 @@ func (m *mailbox) query(q request) (response, error) {
 		m.cache.page = newPage(box.UIDNext, total, q.Offset, slices.Clone(r.Messages))
 		m.cache.keepPage(m.cache.page)
 	} else {
+		if checked.rows != nil {
+			checked.reconcileRows(r.Messages)
+		}
 		m.cache.page = summaryPage{}
 	}
 	m.activate(r.Messages, true)

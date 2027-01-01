@@ -25,6 +25,11 @@ def trial(browser, binary, caps):
         assert size < 512
         url = json.loads(child.stdout.read(size))["url"]
         assert urlsplit(url).hostname == "127.0.0.1"
+        ops = []
+        def record(request):
+            if urlsplit(request.url).path == "/api":
+                ops.append(request.post_data_json["op"])
+        p.on("request", record)
         p.add_init_script("""new MutationObserver(() => {
             if (document.querySelectorAll('.message').length===30 && !window.fullPageAt) window.fullPageAt=performance.now()
         }).observe(document, {childList:true, subtree:true})""")
@@ -41,6 +46,9 @@ def trial(browser, binary, caps):
         p.goto(url)
         wait("document.querySelector('.openRow')?.offsetWidth>0")
         first = monotonic()
+        assert ops[:1] in (["state"], ["list"]) and ops.count("list")==1, ops
+        if os.getenv("MAIL_FAST_CLAIM") == "1":
+            assert "state" not in ops, ops
         first_stamp = p.evaluate("performance.now()")
         def read(uid):
             begin = monotonic()
@@ -56,6 +64,12 @@ def trial(browser, binary, caps):
         full = first + max(0, p.evaluate("window.fullPageAt")-first_stamp)/1000
         if os.getenv("MAIL_MIME") == "1":
             wait("document.querySelectorAll('.message .paperclip').length===19")
+        if os.getenv("MAIL_FIRST") == "1":
+            if os.getenv("MAIL_MEDIUM") == "1":
+                assert p.evaluate("active.body==='Message '+'z'.repeat(128*1024)")
+            if os.getenv("MAIL_FILE") == "1":
+                assert p.evaluate("active.body==='Message with attachment' && active.d.files?.[0]?.name==='example.pdf'")
+            return [round(1000*x) for x in (first-start, full-start, opened)]
         p.wait_for_timeout(3500)
         later = read(47)
         assert p.locator('.message.unread').count()==28
@@ -73,7 +87,7 @@ def trial(browser, binary, caps):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=which("chromium"), headless=True)
-        print("ms: first, all, first open, later open")
+        print("ms: first, all, first open" + ("" if os.getenv("MAIL_FIRST") == "1" else ", later open"))
         for caps in ("separate", "inline"):
             results = {b: [] for b in sys.argv[1:]}
             for i in range(int(os.getenv("TRIALS", "5"))):

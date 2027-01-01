@@ -41,6 +41,36 @@ func collectFlags(cmd *imapclient.FetchCommand) ([]*imapclient.FetchMessageBuffe
 	return rows, cmd.Close()
 }
 
+// Reuse the envelope only if every UID still occupies its original position.
+// A removal followed by a delivery can leave the total unchanged. A duplicate
+// or unsolicited reply must not count in place of a missing flag update.
+func (m *mailbox) validSnapshot(p summaryPage, items []*imapclient.FetchMessageBuffer) bool {
+	cur := m.c.Mailbox()
+	if cur == nil || cur.Name != m.cache.folder || cur.NumMessages != p.total ||
+		p.partial || p.next == 0 || p.total <= p.offset ||
+		len(items) != len(p.messages) || len(items) != len(p.rows) || len(items) != int(min(p.total-p.offset, pageSize)) {
+		return false
+	}
+	var found [pageSize]bool
+	for _, item := range items {
+		i := p.total - p.offset - item.SeqNum
+		if i >= uint32(len(p.messages)) || found[i] || p.messages[i].UID != uint32(item.UID) {
+			return false
+		}
+		found[i] = true
+	}
+	return true
+}
+
+func (m *mailbox) applySeen(rows []summary) {
+	for _, row := range rows {
+		if b := m.cache.find(row.UID); b != nil {
+			b.claim = nil
+			b.seen = !row.Unread
+		}
+	}
+}
+
 // Only called by the window owner after reacquiring its lock.
 func (a *app) recheckBox(m *mailbox, c credential) string {
 	saved, err := a.vault.load()
@@ -121,20 +151,8 @@ func (a *app) pollInbox(ctx context.Context, m *mailbox, c credential, q request
 			return busy, true
 		}
 	}
-	// Count alone is insufficient: a deletion followed by a delivery can
-	// leave EXISTS unchanged. Check each immutable UID at its old position.
-	cur := m.c.Mailbox()
-	if task.err != nil || cur == nil || cur.Name != q.Folder || cur.NumMessages != p.total ||
-		len(items) != len(p.messages) {
+	if task.err != nil || !m.validSnapshot(p, items) {
 		return response{}, false
-	}
-	var found [pageSize]bool
-	for _, item := range items {
-		i := p.total - item.SeqNum
-		if i >= uint32(len(p.messages)) || found[i] || p.messages[i].UID != uint32(item.UID) {
-			return response{}, false
-		}
-		found[i] = true
 	}
 	box, err := m.selectFolder(q.Folder, false)
 	if err != nil || box.UIDValidity != q.Validity || box.NumMessages != p.total {
@@ -148,11 +166,6 @@ func (a *app) pollInbox(ctx context.Context, m *mailbox, c credential, q request
 	// These are the same UIDs in the same positions. A flags-only response
 	// must not restart body prefetch, discard a helper read, or renew the
 	// current page's background transfer allowance on every tab switch.
-	for _, row := range r.Messages {
-		if b := m.cache.find(row.UID); b != nil {
-			b.claim = nil
-			b.seen = !row.Unread
-		}
-	}
+	m.applySeen(r.Messages)
 	return r, true
 }

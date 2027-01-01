@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestBrowserTabSession(t *testing.T) {
-	a := &app{vault: &testVault{c: credential{testAddress, dummy, 1}}}
+	a := &app{vault: &testVault{c: credential{testAddress, dummy, 1}}, language: "zh-CN"}
 	browser, pipe := net.Pipe()
 	defer browser.Close()
 	browser.SetDeadline(time.Now().Add(8 * time.Second))
@@ -75,7 +76,8 @@ func TestBrowserTabSession(t *testing.T) {
 	post("/start", "https://example.org", addr.Fragment, "", 403)
 	post("/start", origin, "bad", "", 403)
 	var key map[string]string
-	if json.Unmarshal(post("/start", origin, addr.Fragment, "", 200), &key) != nil || len(key["session"]) != 64 {
+	if json.Unmarshal(post("/start", origin, addr.Fragment, "", 200), &key) != nil || len(key["session"]) != 64 ||
+		key["email"] != testAddress || key["language"] != "zh-CN" || key["error"] != "" {
 		t.Fatal("session")
 	}
 	post("/start", origin, addr.Fragment, "", 403)
@@ -124,6 +126,24 @@ func TestWebAccountBoundary(t *testing.T) {
 	}
 	if v.save(credential{}) == nil {
 		t.Fatal("reader replaced credential")
+	}
+}
+
+func TestClaimRechecksOriginalAccount(t *testing.T) {
+	for _, next := range []credential{{}, {testAddress, dummy, 2}, {"other@icloud.com", dummy, 1}} {
+		store := &testVault{c: next}
+		a := &app{vault: tabVault{store, testAddress, 1}, language: "en"}
+		p := &localPage{a: a, host: "127.0.0.1:64500", token: "session", tab: &webTab{launch: "once"}}
+		r := httptest.NewRequest("POST", "http://"+p.host+"/start", nil)
+		r.Header.Set("Origin", "http://"+p.host)
+		r.Header.Set("X-Mail-Launch", "once")
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		var state map[string]string
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &state) != nil ||
+			state["session"] != "session" || state["email"] != "" || strings.Contains(w.Body.String(), dummy) {
+			t.Fatal("stale tab received another account's details")
+		}
 	}
 }
 

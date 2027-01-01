@@ -252,10 +252,12 @@ func TestUnknownTreeFetchedOnce(t *testing.T) {
 			return strings.ReplaceAll(inboxRows(56, 65), "300000", "730000")
 		case strings.HasPrefix(cmd, "FETCH 36:55 "):
 			return inboxRows(36, 55)
-		case strings.HasPrefix(cmd, "UID FETCH 36:65 ") && strings.Contains(cmd, "BODYSTRUCTURE"):
+		case strings.HasPrefix(cmd, "UID FETCH 36:64 ") && strings.Contains(cmd, "BODYSTRUCTURE"):
 			return "# NO unavailable\r\n"
 		case strings.HasPrefix(cmd, "UID FETCH 65 ") && strings.Contains(cmd, "BODYSTRUCTURE"):
-			calls.Add(1)
+			if calls.Add(1) == 1 {
+				return "# NO unavailable\r\n"
+			}
 			return "* 65 FETCH (UID 65 BODYSTRUCTURE " + startupText + ")\r\n"
 		}
 		return ""
@@ -273,7 +275,7 @@ func TestUnknownTreeFetchedOnce(t *testing.T) {
 			t.Fatal("failed metadata invalidated the list")
 		}
 	}
-	if calls.Load() != 1 {
+	if calls.Load() != 2 {
 		t.Fatal("refetched a known unsplittable message")
 	}
 }

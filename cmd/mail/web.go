@@ -57,7 +57,14 @@ func (p *localPage) claim(w http.ResponseWriter, r *http.Request) {
 	}
 	p.touch()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"session": p.token})
+	// A successful one-use claim is already bound to this tab's vault
+	// generation. Include the same verified state as the subsequent POST
+	// so a fresh favorite needs one fewer loopback round trip. A reload
+	// still probes the vault, as does every mailbox request.
+	state := p.a.handle(r.Context(), request{Op: "state"})
+	json.NewEncoder(w).Encode(map[string]string{
+		"session": p.token, "email": state.Email, "language": state.Language, "error": state.Error,
+	})
 }
 
 func (p *localPage) serveTabAPI(w http.ResponseWriter, r *http.Request, data []byte) {

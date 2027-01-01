@@ -1,4 +1,4 @@
-"""Measure rapid switching on the loopback IMAP fixture in startup_measure_test.go."""
+"""Measure switching, paging and search on the local synthetic IMAP fixture."""
 import json
 import os
 import shutil
@@ -26,7 +26,7 @@ def series(browser, binary):
         url = json.loads(host.stdout.read(size))["url"]
         assert urlsplit(url).hostname == "127.0.0.1"
         p.goto(url)
-        return p.evaluate("""async ([checkPoll,checkFolders]) => {
+        return p.evaluate("""async ([checkPoll,checkFolders,checkClear,pageWait]) => {
         const timer = ms=>new Promise(r=>setTimeout(r,ms))
         const next = ()=>new Promise(r=>requestAnimationFrame(r))
         const row = uid=>document.querySelector('[data-uid="'+uid+'"] .openRow')
@@ -44,6 +44,22 @@ def series(browser, binary):
           return Math.round(performance.now()-t)
         }
         await until(()=>row(65)?.offsetWidth)
+        if (pageWait>=0) {
+          await until(()=>!partialPage && row(36)?.offsetWidth && !document.querySelector('#next').disabled)
+          await timer(pageWait)
+          const t=performance.now()
+          document.querySelector('#next').click()
+          await until(()=>validity && offset===30 && row(35)?.offsetWidth && row(6)?.offsetWidth)
+          const page=Math.round(performance.now()-t)
+          if (row(65) || document.querySelectorAll('.message').length!==30) throw Error("wrong second page")
+          const open=await click(35)
+          if (row(35).closest('.message').mail.unread) throw Error("no seen receipt")
+          const start=performance.now()
+          document.querySelector('#prev').click()
+          await until(()=>validity && !offset && row(65)?.offsetWidth && row(36)?.offsetWidth)
+          if (row(35) || document.querySelectorAll('.message.unread').length!==30) throw Error("stale return")
+          return {page,open,back:Math.round(performance.now()-start)}
+        }
         if (checkFolders) {
           await until(()=>!partialPage && document.querySelector('.mailbox[data-name="Archive"]'))
           await timer(2200)
@@ -52,6 +68,13 @@ def series(browser, binary):
           document.querySelector('#find').requestSubmit()
           await until(()=>validity && row(62)?.offsetWidth && document.querySelectorAll('.message').length===4)
           const search=Math.round(performance.now()-t)
+          if (checkClear) {
+            const start=performance.now()
+            document.querySelector('#cancelSearch').click()
+            await until(()=>validity && row(36)?.offsetWidth && document.querySelectorAll('.message').length===30)
+            if (folder!=="INBOX" || searchTerms.length) throw Error("clear search did not restore inbox")
+            return {search,clear:Math.round(performance.now()-start)}
+          }
           const start=performance.now()
           document.querySelector('.mailbox[data-name="Archive"]').click()
           await until(()=>validity && folder==="Archive" && row(36)?.offsetWidth)
@@ -84,7 +107,8 @@ def series(browser, binary):
         const switchBack=await click(65)
         const again=await click(64)
         return {first,ready,hit,switchBack,again}
-        }""", [os.getenv("MAIL_POLL") == "1", os.getenv("MAIL_FOLDERS") == "1"])
+        }""", [os.getenv("MAIL_POLL") == "1", os.getenv("MAIL_FOLDERS") == "1" or os.getenv("MAIL_CLEAR") == "1",
+               os.getenv("MAIL_CLEAR") == "1", int(os.getenv("MAIL_PAGE_WAIT", "-1"))])
     finally:
         p.close()
         host.stdin.close()

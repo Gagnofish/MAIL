@@ -29,6 +29,19 @@ func TestMailRendering(t *testing.T) {
 		t.Fatal("bad size limit")
 	}
 }
+func TestReadLongMultilingualMessage(t *testing.T) {
+	for _, text := range []string{
+		strings.Repeat("mail ", 35000) + "end",
+		strings.Repeat("邮件正文", 22000) + "结尾",
+		strings.Repeat("📬", textLimit/4),
+	} {
+		got, clipped := extract([]byte("Content-Type: text/plain; charset=utf-8\r\n\r\n" + text))
+		if clipped || got != text {
+			t.Fatalf("lost text in %d-byte message", len(text))
+		}
+	}
+}
+
 func TestIMAPReadAndSync(t *testing.T) {
 	var marked atomic.Int32
 	client, srv := net.Pipe()

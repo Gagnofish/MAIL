@@ -14,13 +14,14 @@ import (
 // Model an IMAP server that processes commands in order and spends a long
 // time enumerating folders. The first reader should already have its messages.
 func TestStartupBeforeFolderList(t *testing.T) {
-	t.Run("standard", func(t *testing.T) { checkStartupOrder(t, false) })
-	t.Run("special-use rejected", func(t *testing.T) { checkStartupOrder(t, true) })
+	t.Run("standard", func(t *testing.T) { checkStartupOrder(t, false, 0) })
+	t.Run("special-use rejected", func(t *testing.T) { checkStartupOrder(t, true, 0) })
+	t.Run("medium first message", func(t *testing.T) { checkStartupOrder(t, false, warmLimit) })
 }
 
-func checkStartupOrder(t *testing.T, reject bool) {
+func checkStartupOrder(t *testing.T, reject bool, extra int) {
 	t.Helper()
-	const raw = "Content-Type: text/plain\r\n\r\nready"
+	raw := "Content-Type: text/plain\r\n\r\nready" + strings.Repeat("a", extra)
 	client, server := net.Pipe()
 	server.SetDeadline(time.Now().Add(8 * time.Second))
 	allow := make(chan struct{})
@@ -61,6 +62,9 @@ func checkStartupOrder(t *testing.T, reject bool) {
 				commands = append(commands, "tail")
 				out = inboxRows(36, 55)
 			case strings.HasPrefix(cmd, "UID FETCH 65 ") && strings.Contains(cmd, "BODY.PEEK[]"):
+				if extra != 0 && !strings.Contains(cmd, fmt.Sprintf("<0.%d>", hintLimit)) {
+					t.Errorf("wrong first message allowance: %s", cmd)
+				}
 				commands = append(commands, "peek")
 				out = fmt.Sprintf("* 65 FETCH (UID 65 FLAGS () RFC822.SIZE %d BODYSTRUCTURE %s BODY[]<0> {%d}\r\n%s)\r\n", len(raw), startupText, len(raw), raw)
 			case strings.HasPrefix(cmd, "LIST "):

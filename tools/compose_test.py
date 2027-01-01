@@ -9,6 +9,17 @@ def case(p):
     key, run = p.keyboard.press, p.evaluate
     p.click("#new")
     assert p.is_visible("#write") and p.is_hidden("#typeset") and p.is_hidden("#styledText")
+    assert run("""()=>{
+      const editor=$("text");
+      for (const text of ["A".repeat(500000), "邮件".repeat(83333)+"OK", "📬".repeat(125000)]) {
+        editor.value=text;
+        if (composeText().body!==text || oversizedBody(text) || !oversizedBody(text+"!")) return false;
+      }
+      editor.value="邮件".repeat(83334);
+      try {composeText(); return false;} catch (e) {
+        return e.message===messages.large;
+      } finally {editor.value="";}
+    }""")
     p.fill("#to", "friend@example.org")
     p.fill("#text", "路线图 🌲\n\n明天  见")
     run('$("text").setSelectionRange(0,3)')

@@ -218,7 +218,15 @@ func section(path []int, kind imap.PartSpecifier, limit int64) *imap.FetchItemBo
 }
 
 func (m *mailbox) getSections(uid imap.UID, requests []*imap.FetchItemBodySection) (*imapclient.FetchMessageBuffer, error) {
-	items, err := m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, Flags: true, BodySection: requests}).Collect()
+	return collectSections(uid, m.requestSections(uid, requests))
+}
+
+func (m *mailbox) requestSections(uid imap.UID, requests []*imap.FetchItemBodySection) *imapclient.FetchCommand {
+	return m.c.Fetch(imap.UIDSetNum(uid), &imap.FetchOptions{UID: true, Flags: true, BodySection: requests})
+}
+
+func collectSections(uid imap.UID, cmd *imapclient.FetchCommand) (*imapclient.FetchMessageBuffer, error) {
+	items, err := cmd.Collect()
 	if err != nil {
 		return nil, err
 	}
@@ -338,6 +346,10 @@ func (m *mailbox) readSections(uid imap.UID) *cachedLetter {
 // A background read must use the known tree only. Never fall back to
 // fetching an entire attachment when a server omits or rejects a section.
 func (m *mailbox) fetchSections(uid imap.UID, parts []sectionPart) *cachedLetter {
+	return collectDisplay(uid, parts, m.requestSections(uid, displaySections(parts)))
+}
+
+func displaySections(parts []sectionPart) []*imap.FetchItemBodySection {
 	req := []*imap.FetchItemBodySection{section(nil, imap.PartSpecifierHeader, headerLimit)}
 	for _, p := range parts {
 		req = append(req, section(p.path, imap.PartSpecifierMIME, mimeLimit))
@@ -345,7 +357,11 @@ func (m *mailbox) fetchSections(uid imap.UID, parts []sectionPart) *cachedLetter
 			req = append(req, section(p.path, imap.PartSpecifierNone, p.size))
 		}
 	}
-	item, err := m.getSections(uid, req)
+	return req
+}
+
+func collectDisplay(uid imap.UID, parts []sectionPart, cmd *imapclient.FetchCommand) *cachedLetter {
+	item, err := collectSections(uid, cmd)
 	if err != nil {
 		return nil
 	}

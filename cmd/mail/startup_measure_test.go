@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -29,6 +30,14 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 	const delay = 120 * time.Millisecond
 	rate := time.Duration(4 << 20)
 	complex := os.Getenv("MAIL_MIME") == "1"
+	attachment := os.Getenv("MAIL_FILE") == "1"
+	var medium string
+	if os.Getenv("MAIL_MEDIUM") == "1" {
+		// The wire message exceeds the usual warm limit. Its decoded text
+		// still fits in the plain-text reader without truncation.
+		medium = "From: Sender <sender@example.org>\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" +
+			base64.StdEncoding.EncodeToString([]byte("Message "+strings.Repeat("z", 128<<10)))
+	}
 	if complex {
 		rate = 768 << 10
 	}
@@ -112,6 +121,10 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 					}
 					for i := first; i <= last; i++ {
 						body := raw
+						large := attachment && i == 65
+						if medium != "" && i == 65 {
+							body = medium
+						}
 						if i == slow {
 							// Keep this one larger than the prefetch limit. Only
 							// the explicit click should cause a slow download.
@@ -124,7 +137,9 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 						files := complex && i >= 36 && i <= 55 && i != 47
 						if strings.Contains(cmd, "RFC822.SIZE") {
 							size := len(body)
-							if files {
+							if large {
+								size = 8<<20 + 500
+							} else if files {
 								size = 13 << 20
 							}
 							fmt.Fprintf(&out, " RFC822.SIZE %d", size)
@@ -132,12 +147,28 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 						if strings.Contains(cmd, "ENVELOPE") {
 							fmt.Fprintf(&out, ` ENVELOPE (NIL "Subject %d" (("Sender" NIL "sender" "example.org")) NIL NIL NIL NIL NIL NIL NIL)`, i)
 						}
-						if files && strings.Contains(cmd, "BODYSTRUCTURE") {
+						const note = "Message with attachment"
+						if large && strings.Contains(cmd, "BODYSTRUCTURE") {
+							fmt.Fprintf(&out, ` BODYSTRUCTURE (("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 1 NIL NIL NIL NIL)("APPLICATION" "PDF" NIL NIL NIL "BINARY" %d NIL ("ATTACHMENT" NIL) NIL NIL) "MIXED" NIL NIL NIL NIL)`, len(note), 8<<20)
+						} else if files && strings.Contains(cmd, "BODYSTRUCTURE") {
 							fmt.Fprint(&out, " BODYSTRUCTURE ", tree.String())
 						} else if strings.Contains(cmd, "BODYSTRUCTURE") {
 							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(body))
 						}
-						if strings.Contains(cmd, "BODY.PEEK[]") {
+						if large && strings.Contains(cmd, "BODY.PEEK[") {
+							if strings.Contains(cmd, "BODY.PEEK[]") || strings.Contains(cmd, "BODY.PEEK[2]") {
+								fmt.Fprintln(os.Stderr, "unexpected large file download")
+								return
+							}
+							for _, part := range []struct{ name, value string }{
+								{"HEADER", "From: Sender <sender@example.org>\r\n\r\n"},
+								{"1.MIME", "Content-Type: text/plain; charset=utf-8\r\n\r\n"},
+								{"1", note},
+								{"2.MIME", "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=example.pdf\r\n\r\n"},
+							} {
+								fmt.Fprintf(&out, " BODY[%s]<0> {%d}\r\n%s", part.name, len(part.value), part.value)
+							}
+						} else if strings.Contains(cmd, "BODY.PEEK[]") {
 							if files {
 								fmt.Fprintln(os.Stderr, "unexpected attachment fetch")
 								return

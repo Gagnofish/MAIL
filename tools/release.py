@@ -98,11 +98,10 @@ def main(tag):
 
 ## What changed
 
-- English is now the default. Switch to Simplified Chinese on the sign-in page or in the inbox. Both languages ship in the same download.
-- Recent messages open faster during refresh. Search and folder changes can reuse the mailbox list for one minute. Large attachments can wait while you start reading.
-- The reader handles more newsletter backgrounds, inline photos, long messages and plain-text line breaks. Download named inline attachments directly from the message.
-- Combine search terms and date filters, drag messages to a mailbox, or use Ctrl and Shift to select several at once. Save a draft when closing the composer.
-- If GitHub limits update checks, MAIL shows the retry time when available.
+- Open the newest message sooner, even while MAIL is still listing folders. For eligible large messages, MAIL can prepare the text without downloading attached files.
+- Turn the page and open its first message faster. Search still runs on iCloud. A server check lets MAIL reuse recent rows and return to the inbox quickly when you clear the search.
+- Read longer English and Chinese messages. The plain-text view now supports up to 384 KiB. The editor checks the UTF-8 size of the message.
+- Keep the background of a centered newsletter on wide screens and around tiny spacer images. Small image sets start loading sooner after you open a message.
 
 [View screenshots and setup instructions]({docs}/README.md) · [Read the performance measurements]({docs}/docs/PERFORMANCE.md)
 

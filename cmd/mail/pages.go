@@ -82,6 +82,73 @@ func (m *mailbox) pageFor(q request) (summaryPage, bool) {
 	return summaryPage{}, false
 }
 
+// A UID SEARCH identifies the matching messages but returns no flags. While
+// it runs, check at most one recent first page with a disjoint response type.
+// Only a complete server-confirmed snapshot can supply immutable fields or
+// restore the unfiltered page. Never retain the query or its result set.
+func (m *mailbox) searchWithPage(q request, criteria *imap.SearchCriteria, reuse bool) ([]imap.UID, summaryPage, error) {
+	search := m.c.UIDSearch(criteria, nil)
+	var checked summaryPage
+	if reuse && q.Offset == 0 {
+		if p, ok := m.pageFor(q); ok && !p.partial && p.next != 0 && p.total != 0 &&
+			len(p.messages) == len(p.rows) && len(p.rows) == int(min(pageSize, p.total)) {
+			var ids imap.UIDSet
+			for _, row := range p.messages {
+				ids.AddNum(imap.UID(row.UID))
+			}
+			flags, err := collectFlags(m.c.Fetch(ids, listOptions(false)))
+			if err == nil && m.validSnapshot(p, flags) && time.Now().Before(p.until) {
+				checked = newPage(p.next, p.total, 0, decodeRows(flags, p, true))
+				checked.until = p.until
+			}
+		}
+	}
+	result, err := search.Wait()
+	if err != nil {
+		return nil, summaryPage{}, err
+	}
+	ids := result.AllUIDs()
+	if len(checked.messages) > 0 {
+		// SEARCH may finish after the flag reply. Any newer or replaced
+		// UID in this range disproves the snapshot, including on Back.
+		oldest := checked.messages[len(checked.messages)-1].UID
+		for _, uid := range ids[max(0, len(ids)-int(pageSize)):] {
+			if _, ok := checked.rows[uint32(uid)]; !ok && (uint32(uid) >= oldest || checked.total <= pageSize) {
+				return ids, summaryPage{}, nil
+			}
+		}
+	}
+	return ids, checked, nil
+}
+
+func (p summaryPage) matching(ids []imap.UID) []summary {
+	if len(p.rows) == 0 || len(ids) == 0 {
+		return nil
+	}
+	rows := make([]summary, len(ids))
+	for i, uid := range ids {
+		row, ok := p.rows[uint32(uid)]
+		if !ok || i > 0 && ids[i-1] >= uid {
+			return nil
+		}
+		rows[len(ids)-1-i] = row
+	}
+	return rows
+}
+
+// A search spanning older pages does a later full FETCH. Its flags win
+// over the pipelined flag check for any UID shared with the first page.
+func (p summaryPage) reconcileRows(rows []summary) {
+	for _, row := range rows {
+		if _, ok := p.rows[row.UID]; ok {
+			p.rows[row.UID] = row
+		}
+	}
+	for i, row := range p.messages {
+		p.messages[i] = p.rows[row.UID]
+	}
+}
+
 func (m *mailbox) cachedPage(q request) (response, bool) {
 	m.mergeStructures()
 	p, ok := m.pageFor(q)

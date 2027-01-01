@@ -66,6 +66,18 @@ def check(p):
       updatePage(rows,32);
     }""")
     assert p.evaluate("cursor===document.activeElement && listRows()[3].mail.uid===3")
+    assert p.evaluate("""async ()=>{
+      const first=listRows().find(b=>b.mail.uid===1);
+      const last=listRows().find(b=>b.mail.uid===3);
+      const before=calls.length;
+      $("body").textContent="long line\\n".repeat(1000);
+      $("reader").scrollTop=400;
+      if (!$("reader").scrollTop || !first.mail.unread || !last.mail.unread) return false;
+      await Promise.all([read(first.mail,first),read(last.mail,last)]);
+      return calls.slice(before).filter(q=>q.op==="read").map(q=>q.uid).join()==="3" &&
+        first.mail.unread && !last.mail.unread && active.m.uid===3 &&
+        $("body").innerText==="Message 3" && $("reader").scrollTop===0;
+    }"""), "rapid switch marked a skipped item or kept the previous scroll position"
     print("In-flight click, range, focus and icons survive adding 20 rows, folder discovery and new mail")
 
 

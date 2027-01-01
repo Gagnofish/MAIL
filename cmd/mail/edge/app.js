@@ -81,19 +81,25 @@ if (favoriteTip || signInOnly || launchKey) history.replaceState(null,"",locatio
 let token = "";
 async function claimSession() {
   if (!local) return;
+  let state;
   if (launchKey && !token) {
     let key = launchKey;
     if (webReader) {
       const res = await fetch("/start",{method:"POST",credentials:"omit",cache:"no-store",
         redirect:"error",headers:{"X-Mail-Launch":launchKey}});
       if (!res.ok) throw new Error("offline");
-      key = (await res.json()).session;
+      const claim = await res.json();
+      key = claim.session;
+      if (typeof claim.email==="string") {
+        state={email:claim.email,language:claim.language,error:claim.error};
+      }
     }
     if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("offline");
     token=key;
     try {sessionStorage.setItem("window",token);} catch {}
   }
   if (!token) token=sessionStorage.getItem("window") || "";
+  return state;
 }
 
 let port, callNumber = 0;
@@ -444,8 +450,9 @@ async function start() {
   if ($("write").open || sending) return;
   try {
     if (extension && !privatePage && !favoriteTip && !signInOnly) return await enterMail();
-    await claimSession();
-    const state = await startupState();
+    const initial = await claimSession();
+    const state = initial || await startupState();
+    if (initial?.language) setInterfaceLanguage(initial.language);
     if ($("write").open || sending) return;
     if (state.error) return offline(describe(state.error));
     email = state.email || "";
@@ -615,7 +622,7 @@ function fillInbox(delay=0,attempt=0) {
 }
 // Only the visible tab prepares more bodies, in bounded groups.
 // Pace later groups using the duration of the previous IMAP transfer.
-function prepareMore(delay=210,attempt=0) {
+function prepareMore(delay=offset+30<pageTotal?265:210,attempt=0) {
   clearTimeout(aheadTimer);
   if (partialPage || !validity || filter || search || fields.since || fields.through ||
       !["inbox","sent","archive"].includes(role()) || navigator.connection?.saveData || attempt>=32) return;
@@ -634,22 +641,25 @@ function prepareMore(delay=210,attempt=0) {
     } catch {}
   },delay);
 }
-function planNext(delay=650,attempt=0,warm=false) {
+// Request the next list after the initial visible rows, ahead of the
+// background sweep. Retry quickly when a short PEEK is finishing so the
+// next-page request doesn't keep colliding with each new sweep.
+function planNext(delay=220,attempt=0,warm=false) {
   clearTimeout(pageTimer);
   if (navigator.connection?.saveData || partialPage || filter || search || fields.since || fields.through || !validity || offset+30>=pageTotal) return;
   const version=revision, stamp=mutation;
   pageTimer=setTimeout(async()=>{
-    if (version!==revision || stamp!==mutation || document.hidden) return;
-    if (!canCheck() || (selectedUID && !active)) {
-      if (attempt<5) planNext(600,attempt+1,warm);
+    if (version!==revision || stamp!==mutation || document.hidden || !navigator.onLine) return;
+    if (!canCheck() || (selectedUID && !active) || selecting) {
+      if (attempt<5) planNext(450,attempt+1,warm);
       return;
     }
     try {
       const r=await api("pageHint",{email,folder,validity,offset:offset+30,background:warm});
       if (version!==revision || stamp!==mutation || r.error) return;
       if (r.warning==="busy") {
-        if (attempt<5) planNext(600,attempt+1,warm);
-      } else if (!warm) planNext(900,0,true);
+        if (attempt<6) planNext(Math.min(520,60+attempt*80),attempt+1,warm);
+      } else if (!warm) planNext(850,0,true);
     } catch {}
   },delay);
 }
@@ -690,7 +700,7 @@ function visibleHint(scroll=false) {
   },scroll?95:45);
 }
 $("list").addEventListener("scroll",visibleHint,{passive:true});
-$("next").onpointerenter=()=>{if (!$("next").disabled) planNext(80);};
+$("next").onpointerenter=$("next").onfocus=()=>{if (!$("next").disabled) planNext(25,0,true);};
 
 function hintMessage(m,button) {
   clearTimeout(hintTimer);
@@ -1123,7 +1133,7 @@ function removeTerm(term) {
 function cancelSearch() {
   const reload=search || filter || fields.since || fields.through;
   resetSearch();
-  if (reload) {offset=0; load();}
+  if (reload) {offset=0; load(false,true);}
 }
 function expireSearches() {
   clearTimeout(searchSweep);
@@ -1213,6 +1223,7 @@ $("query").oncompositionend=suggestSearch;
 $("cancelSearch").onclick=cancelSearch;
 function runSearch(commit=false) {
   hideSuggestions();
+  const wasFiltered=!!(search || filter || fields.since || fields.through);
   const since=$("since").value, through=$("through").value;
   if (since && through && since>through) return toast(tr("The start date must be on or before the end date."));
   const text=$("query").value.trim(), scope=$("scope").value;
@@ -1230,7 +1241,7 @@ function runSearch(commit=false) {
   search=last?.text || "";
   filter = $("filter").value;
   offset = 0;
-  load();
+  load(false,wasFiltered && !(search || filter || since || through));
 }
 $("find").onsubmit = e => {
   e.preventDefault();
@@ -1362,6 +1373,11 @@ function paperPlan(doc,width) {
     if (s.display==="none" || s.opacity==="0") return true;
     const r=el.getBoundingClientRect();
     if (r.height<1 && s.overflowY==="hidden") return true;
+    // A tiny spacer beside the main sheet isn't a separate section. Keep
+    // its layout and loading rules intact. A pending large image can also
+    // measure zero, so require actual dimensions or explicit pixel sizes.
+    if (el.localName==="img" && r.width<=2 && r.height<=2 &&
+        ((r.width>0 && r.height>0) || (el.getAttribute("width")==="1" && el.getAttribute("height")==="1"))) return true;
     if (s.visibility!=="visible" || s.opacity!=="1" || s.backgroundImage!=="none" ||
         s.boxShadow!=="none" || s.borderRadius!=="0px" ||
         [s.borderTopWidth,s.borderBottomWidth,s.borderLeftWidth,s.borderRightWidth].some(parseFloat)) return false;
@@ -1372,7 +1388,7 @@ function paperPlan(doc,width) {
         const rgb=/^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
         // Leave pale cards and tinted stationery on their original canvas.
         if (!rgb || (Number(rgb[1])+2*Number(rgb[2])+Number(rgb[3]))/4>160 ||
-            r.width<width*.55 || r.height<24 || Math.abs(r.left+r.right-width)>4 ||
+            r.width<Math.min(width*.55,480) || r.height<24 || Math.abs(r.left+r.right-width)>4 ||
             !["block","flow-root","flex","grid","table","table-cell","table-row","table-row-group"].includes(s.display)) return false;
         panels.push({el,color,r});
         return true;
@@ -1397,6 +1413,9 @@ function paperPlan(doc,width) {
   }
   if (!walk(doc.body) || !panels.length) return;
   const first=panels[0], last=panels.at(-1);
+  // A full-height, 480–560 px newsletter can occupy less than half of a
+  // wide reading pane. Short banners and narrow cards keep their margins.
+  if (last.r.bottom-first.r.top<160 && panels.some(p=>p.r.width<width*.55)) return;
   if (panels.some((p,i)=>i && Math.abs(p.r.top-panels[i-1].r.bottom)>2)) return;
   // Translated text can extend below a fixed-height block. Count visible
   // overflow as part of the sheet instead of dropping its backdrop.
@@ -2256,7 +2275,15 @@ function showRich(view,key) {
       fitLetter(v);
     },true);
     sizeArtwork(frame.contentDocument);
-    if (view.remote?.length) bindPictures(v);
+    if (view.remote?.length) {
+      bindPictures(v);
+      // All small image sets fit in the first wave. Start them before
+      // measuring the message and building the translation surface.
+      if (!v.started && view.remote.length<=pictureWorkers) {
+        v.started=true;
+        loadPictures(v,view.remote);
+      }
+    }
     fitNow(v);
     v.readerReady=buildReader(v,frame.contentDocument,view.html).catch(()=>{
       v.styles?.remove();
@@ -2362,6 +2389,7 @@ function nextPicture(v,queue) {
   }
   return queue.splice(best,1)[0];
 }
+const pictureWorkers=5;
 async function loadPictures(v,keys) {
   if (v.busy || v !== currentView) return;
   v.busy = true;
@@ -2370,7 +2398,7 @@ async function loadPictures(v,keys) {
   // Both transports return independent images as soon as they arrive.
   async function worker() {
     while (queue.length && v === currentView) {
-      const id=nextPicture(v,queue);
+      const id=keys.length<=pictureWorkers ? queue.shift() : nextPicture(v,queue);
       try {
         if (v.bytes>=pictureLimit) {
           v.failed.set(id,"size");
@@ -2408,7 +2436,7 @@ async function loadPictures(v,keys) {
       }
     }
   }
-  await Promise.all(Array.from({length:Math.min(5,keys.length)},worker));
+  await Promise.all(Array.from({length:Math.min(pictureWorkers,keys.length)},worker));
   v.busy = false;
   if (v===currentView) fitLetter(v);
   showPictureStatus(v);
@@ -2461,12 +2489,6 @@ async function confirmSeen(m,receipt,edit) {
 // The previous request may already have committed a Seen receipt. Let it
 // finish independently. The host also rejects out-of-order selections.
 let lastPick=0;
-async function readSelected(key,pick) {
-  await Promise.resolve();
-  if (pick!==selection) return null;
-  lastPick=Math.max(lastPick+1,Math.floor((performance.timeOrigin+performance.now())*1000));
-  return api("read",{...key,pick:lastPick});
-}
 function updateActions(m) {
   $("flag").querySelector("span").textContent = m.starred ? tr("Unflag") : tr("Flag");
   $("seen").querySelector("span").textContent = m.unread ? tr("Mark Message as Read") : tr("Mark Message as Unread");
@@ -2577,18 +2599,24 @@ async function read(m, button) {
     $("reader").scrollTop=0;
     return;
   }
-  resetHeaders();
-  resetView();
   const pick = ++selection, listRevision = revision, stamp = flagClock;
   selectedUID = m.uid;
   failedRead = null;
   active = null;
+  // Coalesce same-turn selections before sending a read. Start the request
+  // before tearing down a long previous message or forcing another layout.
+  await Promise.resolve();
+  if (pick!==selection || revision!==listRevision) return;
+  const key = {email,folder,uid:m.uid,validity};
+  lastPick=Math.max(lastPick+1,Math.floor((performance.timeOrigin+performance.now())*1000));
+  const pendingBody=api("read",{...key,pick:lastPick});
+  resetHeaders();
+  resetView();
   document.querySelector(".message.active")?.classList.remove("active");
   button.classList.add("active");
   $("inbox").classList.add("reading");
   $("empty").hidden = true;
   document.querySelector("article").hidden = false;
-  $("reader").scrollTop = 0;
   $("subject").textContent = m.subject || tr("(No Subject)");
   $("name").textContent = m.name || m.from || tr("Unknown Sender");
   const initials=(m.name || m.from || "").trim().split(/\s+/u);
@@ -2604,9 +2632,9 @@ async function read(m, button) {
   $("downloads").replaceChildren();
   $("recipients").textContent = "";
   for (const id of ["reply","replyAll","edit","forward","more","move","trash"]) $(id).hidden = true;
+  $("reader").scrollTop = 0;
   try {
-    const key = {email,folder,uid:m.uid,validity};
-    const r = await readSelected(key,pick);
+    const r = await pendingBody;
     clearTimeout(loading);
     if (!r || revision !== listRevision) return;
     if ((r.seen || r.receipt) && (seenEdits.get(m.uid)?.stamp || 0)<=stamp) {
@@ -3260,9 +3288,15 @@ function enableFormats(show=true) {
   } else editor.focus();
   formatState();
 }
+// Match the native UTF-8 limit for both plain and formatted messages.
+// Skip encoding when even three bytes per UTF-16 code unit would fit.
+function oversizedBody(text) {
+  const limit=$("text").maxLength;
+  return text.length>limit || (text.length*3>limit && new TextEncoder().encode(text).byteLength>limit);
+}
 function formattedText() {
   const root=$("styledText"), body=root.textContent ? root.innerText : "";
-  if (body.length>125000 || body.includes("\x00")) throw new Error(messages.large);
+  if (oversizedBody(body) || body.includes("\x00")) throw new Error(messages.large);
   const runs=[];
   const append=(text,style)=>{
     if (!text) return;
@@ -3393,6 +3427,7 @@ function formatBytes(size) {
 }
 function composeText() {
   const text=$("styledText").hidden ? {body:$("text").value} : formattedText();
+  if ($("styledText").hidden && oversizedBody(text.body)) throw new Error(messages.large);
   return {to:$("to").value,cc:$("cc").value,bcc:$("bcc").value,subject:$("title").value,...text,replyID,files:[]};
 }
 // The count next to the file name is its original size. The second
@@ -3486,7 +3521,7 @@ $("write").addEventListener("paste",e=>{
     if ($("styledText").contains(e.target)) {
       e.preventDefault();
       const text=e.clipboardData.getData("text/plain");
-      if (text.length>125000) return writeStatus(messages.large);
+      if (oversizedBody(text)) return writeStatus(messages.large);
       if (text) document.execCommand("insertText",false,text);
     }
     return;
@@ -4016,7 +4051,7 @@ const chinese = Object.freeze({
   "Show password":"显示密码",
   "Windows Credential Manager stores the password after verification.":"验证后由本机 Windows 凭据管理器保存。",
   "Never enter your main Apple Account password.":"请勿输入 Apple 账户主密码。",
-  "Create an app-specific password ↗":"生成 App 专用密码 ↗",
+  "Create an app-specific password":"生成 App 专用密码",
   "Cancel":"取消",
   "Updates":"更新",
   "Sign Out":"退出",
@@ -4129,7 +4164,7 @@ const chinese = Object.freeze({
   "Software Update":"软件更新",
   "Automatic Updates":"自动更新",
   "Update the extension and Windows app together":"一起更新扩展和本机程序",
-  "GitHub Releases ↗":"GitHub 发布页 ↗",
+  "GitHub Releases":"GitHub 发布页",
   "Update Now":"立即更新",
   "Sign out of MAIL?":"退出 MAIL？",
   "This removes the saved app-specific password from this PC. You’ll need it to sign in again.":"这会删除本机保存的专用密码，下次需要重新登录。",

@@ -2,7 +2,7 @@
 
 Open your iCloud inbox from a Microsoft Edge favorite on Windows 10 or 11. MAIL is an independent email client with an English interface, a Simplified Chinese option, and light and dark themes that follow Windows.
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.0) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.0/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.1) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.1/SHA256SUMS.txt)
 
 ![MAIL showing mailboxes, the inbox, and an illustrated newsletter in the reading pane](docs/screenshots/inbox.png)
 
@@ -35,6 +35,8 @@ From now on, click the favorite to open MAIL, even after a restart. Edge starts 
 | Delete | Delete moves mail to Trash. Move it back to the inbox to restore it. Permanent deletion and emptying Trash require confirmation. Changes sync to iCloud. |
 | Write | Compose, reply or forward. Add formatting, drag files into the composer or paste a screenshot. Save a draft before closing the tab. MAIL does not autosave drafts. |
 | Download | Click an attachment, including a named inline photo or document, to save it. Use **More** to download a complete message as an `.eml` file when available. |
+
+The plain-text view shows up to 384 KiB. If a message is cut short, use **More** to download the original when available. The editor accepts up to 500,000 bytes of UTF-8 text.
 
 Available actions depend on the mailbox and server permissions. For an Archive button in the toolbar, open **Mailbox Settings → Show Archive in Toolbar**. Use iCloud.com for server rules, forwarding settings and alias management.
 

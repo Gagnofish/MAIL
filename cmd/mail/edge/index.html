@@ -13,6 +13,7 @@
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+  <symbol id="externalIcon" viewBox="0 0 16 16"><path d="M3 13 13 3M4 3h9v9"/></symbol>
   <symbol id="replyIcon" viewBox="0 0 24 24"><path d="M10 5 3 11l7 6v-4c5.6 0 8 1.7 11 6-.6-7-3.2-10-11-10Z"/></symbol>
   <symbol id="replyAllIcon" viewBox="0 0 24 24"><path d="M7 5 1 11l6 6M13 5l-6 6 6 6v-4c4 0 7 1.5 9 6-.3-6.5-2-9.5-9-10Z"/></symbol>
   <symbol id="forwardIcon" viewBox="0 0 24 24"><path d="m14 5 7 6-7 6v-4c-5.6 0-8 1.7-11 6 .6-7 3.2-10 11-10Z"/></symbol>
@@ -73,7 +74,7 @@
     </div>
     <div id="authInfo" role="status" hidden></div>
     <p>Windows Credential Manager stores the password after verification.<br>Never enter your main Apple Account password.</p>
-    <a href="https://account.apple.com/" target="_blank" rel="noopener noreferrer">Create an app-specific password ↗</a>
+    <a href="https://account.apple.com/" target="_blank" rel="noopener noreferrer">Create an app-specific password<svg class="external" aria-hidden="true"><use href="#externalIcon"/></svg></a>
     <div class="buttons"><button type="button" id="cancelAuth">Cancel</button><button class="primary" id="loginNow">Sign In</button></div>
   </form>
 </dialog>
@@ -247,7 +248,7 @@
     <button data-command="underline" aria-label="Underline" title="Underline (Ctrl+U)" aria-keyshortcuts="Control+U"><u>U</u></button>
     <button data-command="removeFormat" title="Clear formatting from the selection">Clear Formatting</button>
   </div>
-  <textarea id="text" maxlength="125000" aria-label="Body" placeholder="Body" autocomplete="off"></textarea>
+  <textarea id="text" maxlength="500000" aria-label="Body" placeholder="Body" autocomplete="off"></textarea>
   <div hidden id="styledText" contenteditable="true" role="textbox" aria-label="Body" aria-multiline="true" aria-placeholder="Body"></div>
   <div id="uploads"></div>
   <div id="fileSize" aria-live="polite" hidden></div>
@@ -301,7 +302,7 @@
     <input id="autoUpdates" type="checkbox" role="switch" aria-label="Automatic Updates">
   </label>
   <p id="updateMessage" role="status"></p>
-  <div class="updateLine source"><a href="https://github.com/Gagnofish/MAIL/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases ↗</a><span id="lastCheck"></span></div>
+  <div class="updateLine source"><a href="https://github.com/Gagnofish/MAIL/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases<svg class="external" aria-hidden="true"><use href="#externalIcon"/></svg></a><span id="lastCheck"></span></div>
   <div class="buttons">
     <button id="finishUpdate">Close</button>
     <button id="checkNow" class="primary">Check for Updates</button>

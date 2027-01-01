@@ -37,6 +37,13 @@ def cases():
         '<div style="display:none;background:white">Preview</div>'
         '<div style="height:0;overflow:hidden;opacity:0">Hidden</div>' + SHEET
     ), DARK, DARK
+    # A one-pixel spacer before or after a newsletter is not a visible
+    # header or a footer. Keep it in the layout and inspect the painted edges.
+    pixel = ('<img width="1" height="1" alt="" style="display:block" '
+             'src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=">')
+    yield "leading spacer", pixel + SHEET, DARK, DARK
+    yield "trailing spacer", SHEET + pixel, DARK, DARK
+    yield "visible header", '<div style="height:40px">Sender</div>' + SHEET, DARK, WHITE
     yield "transparent margins", '<div style="margin:14px 0">' + SHEET + '</div>', DARK, DARK
     yield "adjacent same-color blocks", (
         SHEET + f'<div class="sheet" style="background:{DARK};height:58px">Second section</div>'
@@ -125,7 +132,8 @@ def check(browser, ref=None):
         render(p, f"""<style>.sheet{{background:{DARK}}}
           @media(prefers-color-scheme:dark){{.sheet{{background:{NIGHT}}}}}
           </style><div class="sheet">{TITLE}</div>""")
-        for width, scheme in ((1450, "dark"), (420, "dark"), (420, "light"), (1450, "light")):
+        for width, scheme in ((1450, "dark"), (2200, "dark"), (420, "dark"), (420, "light"),
+                              (1450, "light"), (2200, "light")):
             p.set_viewport_size({"width": width, "height": 820})
             p.emulate_media(color_scheme=scheme)
             p.wait_for_function("""narrow=>{
@@ -134,6 +142,9 @@ def check(browser, ref=None):
             }""", arg=width < 620)
             color = NIGHT if scheme == "dark" else DARK
             verify("responsive theme", color, color)
+        for name, max_width, canvas in (("fixed desktop letter", 500, DARK), ("narrow card", 360, WHITE)):
+            render(p, SHEET.replace("background:", f"max-width:{max_width}px;background:"))
+            verify(name, DARK, canvas)
     finally:
         p.close()
     assert not errors, errors

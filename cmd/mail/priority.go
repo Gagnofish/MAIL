@@ -178,6 +178,7 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 			job = nil // read-only helper failed, retry through the main connection
 		}
 		m.drainWarm()
+		m.mergeStructures()
 		if b := m.cache.find(q.UID); b != nil {
 			return m.present(b, q, false, m.cache.readOnly), nil
 		}
@@ -188,6 +189,8 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 			// Cache eviction must not race a fresh FETCH against this
 			// message's own pending flag change.
 			first = receipt
+		} else if pending := m.firstStructureWait(q.UID); pending != nil {
+			first = pending
 		} else if signal := m.warmSignals[q.UID]; signal != nil && m.pending != nil && !completed(m.pending.done) {
 			first, second = signal, m.pending.done
 		} else {
@@ -195,7 +198,6 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 			if m.cache.find(q.UID) != nil {
 				continue
 			}
-			m.mergeStructures()
 			spare := a.reads.ready(m)
 			for _, conn := range []*mailbox{m, spare} {
 				if conn == nil || conn.direct == nil {
