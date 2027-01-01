@@ -53,6 +53,10 @@ func (m *mailbox) discover() { m.beginDiscovery()() }
 // LIST and SELECT are independent. Put both commands on the wire before
 // waiting for either reply. Drain LIST concurrently for large folder sets.
 func (m *mailbox) beginDiscovery() func() {
+	apply, _ := m.startDiscovery()
+	return apply
+}
+func (m *mailbox) startDiscovery() (func(), <-chan struct{}) {
 	var options *imap.ListOptions
 	if m.c.Caps().Has(imap.CapSpecialUse) && m.c.Caps().Has(imap.CapListExtended) {
 		options = &imap.ListOptions{ReturnSpecialUse: true}
@@ -93,7 +97,7 @@ func (m *mailbox) beginDiscovery() func() {
 			}
 			m.folders = append(m.folders, folder{b.Mailbox, role})
 		}
-	}
+	}, done
 }
 func (m *mailbox) find(role string) string {
 	for _, f := range m.folders {

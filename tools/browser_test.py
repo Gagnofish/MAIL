@@ -14,11 +14,66 @@ def fixture(route):
     name = urlsplit(req.url).path[1:] or "index.html"
     if not req.url.startswith(ORIGIN + "/"):
         return route.abort()
+    if name == "bookmark":
+        return route.fulfill(path=EDGE / "index.html", content_type="text/html")
+    if name == "app.js" and urlsplit(req.frame.url).path == "/bookmark":
+        # Use the actual page and script, with only the extension-specific
+        # environment supplied by the fixture. No profile or native host.
+        script = (EDGE / "app.js").read_text()
+        return route.fulfill(content_type="text/javascript", body="""
+            const reason = new URL(location.href).searchParams.get("failure");
+            window.startupCalls = [];
+            window.promptShown = false;
+            new MutationObserver(() => {
+              if (document.querySelector("#toast:not([hidden]),dialog[open],:popover-open")) {
+                window.promptShown = true;
+              }
+            }).observe(document.body, {attributes:true,subtree:true,attributeFilter:["hidden","open"]});
+            const runtime = {
+              async sendMessage({op}) {
+                startupCalls.push(op);
+                if (reason==="worker") throw new Error("Worker unavailable");
+                if (reason) return {event:"unavailable",reason};
+                return {event:"open",url:location.origin+"/mail#"+"B".repeat(26)};
+              },
+              getManifest:()=>(""" + (EDGE / "manifest.json").read_text() + """),
+              connect:()=>{throw new Error("Worker unavailable")},
+              connectNative() {
+                let respond;
+                return {onMessage:{addListener(fn){respond=fn}},onDisconnect:{addListener(){}},
+                  postMessage({op,call}) {
+                    startupCalls.push(op);
+                    const result=op==="state" ? {email:"demo@icloud.com"} :
+                      op==="list" ? {total:1,validity:1,messages:[{uid:1,subject:"Test"}]} : {};
+                    respond({call,result});
+                  }};
+              }
+            };
+            ((location, chrome) => {
+        """ + script + """
+            })({protocol:"chrome-extension:",hash:"",replace:url=>window.location.replace(url)}, {runtime});
+        """)
     if name in ("app.js", "style.css", "icon.svg", "index.html"):
         return route.fulfill(path=EDGE / name)
     if name == "api" and req.post_data_json["op"] == "state":
         return route.fulfill(json={})
     return route.abort()
+
+
+def check_fallback(p):
+    p.route("**/*", fixture)
+    prompts = []
+    p.on("dialog", lambda d: (prompts.append(d.type), d.dismiss()))
+    p.on("popup", lambda tab: prompts.append(tab.url))
+    for reason in ("listen", "timeout", "worker"):
+        p.goto(ORIGIN + "/bookmark?failure=" + reason)
+        p.wait_for_selector(".message")
+        calls = p.evaluate("window.startupCalls")
+        assert calls[0] == "openWeb" and calls.count("state") == calls.count("list") == 1
+        assert not p.locator("#toast:visible, dialog[open], :popover-open, #onboard:visible").count()
+        assert not prompts and not p.evaluate("window.promptShown")
+    p.close()
+    print("Silent fallback to extension inbox after local launch or worker failure passed")
 
 
 def check(p):
@@ -51,17 +106,17 @@ def check(p):
     wait = p.wait_for_function
     run = p.evaluate
     wait("validity===3")
-    p.select_option("#folders", "Sent")
+    p.click('[data-name="Sent"]')
     p.locator(".message").first.click()
     p.click("#reply")
     assert p.input_value("#to") == "A@example.org"
     p.click("#close")
     p.click("#more")
-    p.click("#replyAll")
+    p.click("#menuReplyAll")
     assert p.input_value("#to") == "A@example.org, b@example.org"
     assert p.input_value("#cc") == "c@example.org" and not p.input_value("#bcc")
     p.click("#close")
-    p.select_option("#folders", "INBOX")
+    p.click('[data-name="INBOX"]')
     p.locator(".message").first.click()
     p.click("#reply")
     assert p.input_value("#to") == "team@example.org"
@@ -240,7 +295,8 @@ def check(p):
     assert run('selecting && checked.has(65)')
     p.click("#selectBtn")
     p.locator(".message").first.hover()
-    p.locator(".deleteQuick").first.click()
+    p.locator(".quick").first.click()
+    p.click("#quickMenu button.danger")
     assert run('calls.some(c=>c.op==="change" && c.destination==="Trash" && c.uid===65)')
     assert not run('calls.some(c=>c.op==="read")')
     p.click("#selectBtn")
@@ -252,23 +308,54 @@ def check(p):
     assert p.locator(".message .star").count()==2
     p.click("#selectBtn")
     p.check("#allRows")
-    p.click("#batchArchive")
+    p.click("#batchMove")
+    p.select_option("#dest","Archive")
+    p.click("#doMove")
     assert run('calls.some(c=>c.destination==="Archive" && c.uids.length===29)')
     wait("!changing && !checking")
     p.locator(".openRow").first.click()
-    assert p.is_visible("#trash") and p.is_visible("#archive")
+    assert p.is_visible("#trash") and not p.is_visible("#archive")
+    assert p.locator(".tools>button:visible").evaluate_all("els=>els.map(e=>e.id)")==[
+        "reply","replyAll","forward","move","trash","more"]
+    assert p.get_attribute("#trash","title")=="删除邮件"
+    p.click("#folderBtn")
+    p.click("#archiveOption")
+    assert p.get_attribute("#trash","title")=="归档邮件"
+    p.click("#folderBtn")
+    p.click("#archiveOption")
+    p.click("#more")
+    assert p.locator("#actions button:visible").evaluate_all("els=>els.map(e=>e.id)") == [
+        "menuReply", "menuReplyAll", "menuForward", "flag", "seen", "menuMove",
+        "archive", "junk", "headers", "print", "downloadMail", "menuDelete"]
+    run(r"""() => {
+      mock.download=q=>({
+        file:{name:"MAIL-"+q.uid+".eml",data:btoa(q.offset?"body":"Subject: Test\r\n\r\n")},
+        next:q.offset?"":"next-block"
+      });
+    }""")
+    with p.expect_download() as download:
+        p.click("#downloadMail")
+    assert download.value.suggested_filename == "MAIL-65.eml"
+    assert download.value.path().read_bytes() == b"Subject: Test\r\n\r\nbody"
+    assert run("""() => {
+      const chunks=calls.filter(c=>c.op==="download");
+      return chunks.length===2 && chunks.every(c=>c.chunked && c.part===0 && c.uid===65) &&
+        chunks[1].ticket==="next-block" && chunks[1].offset===17;
+    }""")
+    print("Reader menu order and explicit chunked .eml download passed")
     p.click("#more")
     p.click("#headers")
     assert '<script>' in p.inner_text("#allHeaders") and not p.locator("#allHeaders script").count()
     p.click("#more")
     p.click("#junk")
     assert run('calls.some(c=>c.destination==="Junk")')
-    p.select_option("#folders","Junk")
+    p.click('[data-name="Junk"]')
     p.locator(".openRow").first.click()
-    assert p.inner_text("#restore")=="非垃圾邮件"
+    p.click("#more")
+    assert p.inner_text("#restore")=="报告非垃圾邮件"
     p.click("#restore")
     assert run('calls.some(c=>c.destination==="INBOX")')
-    p.select_option("#folders","Trash")
+    p.click('[data-name="Trash"]')
     p.locator(".openRow").first.click()
     p.click("#trash")
     p.click("#actionCancel")
@@ -281,13 +368,32 @@ def check(p):
     assert "65" in p.inner_text("#actionInfo")
     p.click("#actionOK")
     assert run('calls.some(c=>c.change==="empty" && c.ticket==="one-use-ticket")')
-    p.select_option("#folders","Work")
-    p.click("#folderBtn")
+    p.click('[data-name="Work"]')
+    p.click("#editFolder")
     p.click("#renameFolder")
     p.fill("#folderInput","Other")
     p.click("#folderForm button.primary")
     assert run('calls.some(c=>c.change==="rename" && c.destination==="Other")')
     print("Pagination hints, quick actions, multi-select, headers, junk, restore, confirmed purge and folders passed")
+
+    p.set_viewport_size({"width":390,"height":820})
+    p.wait_for_selector("#mailboxes", state="hidden")
+    for close in ("#closeFolders", "Escape", "header .brand", '[data-name="INBOX"]'):
+        p.click("#toggleFolders")
+        assert p.is_visible("#mailboxes") and p.get_attribute("#toggleFolders", "aria-expanded") == "true"
+        if close == "Escape":
+            p.keyboard.press("Escape")
+        else:
+            p.click(close)
+        assert p.is_hidden("#mailboxes") and p.get_attribute("#toggleFolders", "aria-expanded") == "false"
+    assert p.inner_text("#boxName") == "收件箱"
+    p.locator(".openRow").first.click()
+    assert p.is_hidden("#sidebar") and p.is_visible("#trash svg")
+    p.click("#back")
+    assert p.is_visible("#sidebar") and p.is_hidden("#reader")
+    p.set_viewport_size({"width":1280,"height":820})
+    p.wait_for_selector("#mailboxes")
+    print("Compact sidebar, mailbox selection, reader back and desktop resize passed")
 
 
 def check_reader(p):
@@ -297,6 +403,7 @@ def check_reader(p):
     avatar = "https://avatars.githubusercontent.com/u/123?s=32&v=4"
     images = []
     calls = []
+    launches = []
     template = (
         '<div style="margin:auto;max-width:500px;border-radius:20px;background:#f7f9fc;text-align:center">'
         f'<img alt="Logo" src="{key}" width="85" height="28">'
@@ -323,6 +430,7 @@ def check_reader(p):
                 "Referrer-Policy": "no-referrer",
             })
         if req.url == ORIGIN + "/start":
+            launches.append(req.all_headers().get("x-mail-launch"))
             return route.fulfill(json={"session":"a"*64})
         if req.url != ORIGIN + "/api":
             return fixture(route)
@@ -343,11 +451,12 @@ def check_reader(p):
         return route.fulfill(json=result)
 
     p.route("**/*",respond)
-    p.goto(ORIGIN + "/mail#" + "B"*26)
+    p.goto(ORIGIN + "/bookmark")
     p.wait_for_selector(".message")
     assert p.url == ORIGIN + "/mail"
     p.reload()
     p.locator(".message").first.click()
+    assert launches == ["B"*26]
     p.wait_for_selector(".letterPage iframe:visible")
     assert p.locator(".letterPage iframe").evaluate(
         "(el)=>el.contentWindow.credentialless && el.contentDocument.images[0].naturalWidth===128")
@@ -395,6 +504,10 @@ if __name__ == "__main__":
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.set_default_timeout(6000)
         try:
+            fallback = browser.new_page()
+            fallback.set_default_timeout(6000)
+            fallback.on("pageerror", lambda exc: errors.append(str(exc)))
+            check_fallback(fallback)
             check(page)
             reader = browser.new_page()
             reader.set_default_timeout(6000)

@@ -98,13 +98,11 @@ def main(tag):
     (out / "RELEASE.md").write_text(
         "在 Windows 10 / 11 上直接从 Edge 收藏夹打开 iCloud 邮箱。\n\n"
         "**已有用户**　在 MAIL 右上角点“更新” → “检查更新” → “立即更新”。完成后关闭全部 MAIL 标签页，再点原收藏。无需退出账户。\n\n"
-        "- 打开邮件即可看到“归档”和“删除”。在列表中悬停也可操作，点“选择”或按住 Ctrl 点选可批量整理。\n"
-        "- 支持移到文件夹、标为垃圾邮件和移回收件箱、批量改已读和旗标。普通删除移到废纸篓，永久删除和清空需要另行确认。\n"
-        "- 新增文件夹管理、搜索字段和日期范围、查看邮件标头与打印。可用操作按服务器能力显示。\n"
-        "- 空闲时预取下一页列表和相邻正文，翻页时保留近期缓存。预读不改变已读状态，不请求外部图片。\n\n"
+        "- 从收藏夹打开时同步连接 iCloud，最新 10 封可先点开，其余列表随后补齐。\n"
+        "- 空闲时分批预读小邮件，使用当前连接的内存，不写入磁盘缓存，不改变已读状态，不请求外部图片。\n"
+        "- 阅读工具栏按 iCloud.com 桌面版的常用操作顺序排列。归档在“更多操作”中，也可从左侧齿轮菜单选“工具栏显示归档”，在当前页替换删除图标。\n"
+        "- 左侧可切换邮箱和管理文件夹，列表上方可搜索和筛选。点“更多操作” → “下载邮件”可保存完整的 .eml 原件。\n\n"
         f"[操作截图和说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#整理邮件) · [速度对照与测试条件](https://github.com/Gagnofish/MAIL/blob/{tag}/PERFORMANCE.md)\n\n"
-        "**隐私提示**　请只允许可信扩展访问本机网页。翻译服务可能收到邮件正文。不同插件对本机网页的支持可能不同。"
-        f"[查看翻译和隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#网页翻译)\n\n"
         f"**新用户只需下载一个文件**　[MAIL.exe（Intel / AMD）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL.exe)"
         f" · [MAIL-arm64.exe（ARM64）](https://github.com/Gagnofish/MAIL/releases/download/{tag}/MAIL-arm64.exe)\n\n"
         "1. 双击下载的程序。首次设置会将扩展目录复制到剪贴板，并打开 Edge 扩展页。\n"
@@ -113,7 +111,7 @@ def main(tag):
         "1.6 及更新的收藏夹版也可以等待自动更新。"
         "如果使用 1.5，请关闭 MAIL 标签页，双击新版程序，再在扩展页点一次“重新加载”。\n\n"
         "ZIP 文件供自动更新和源码查阅。程序未经商业代码签名，请核对 SHA256SUMS.txt。\n\n"
-        f"[安装步骤与隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md)\n")
+        f"[安装步骤](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#安装) · [网页翻译与隐私说明](https://github.com/Gagnofish/MAIL/blob/{tag}/README.md#网页翻译)\n")
 
 
 if __name__ == "__main__":

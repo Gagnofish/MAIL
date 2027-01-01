@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"strconv"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -26,7 +27,9 @@ type downloadStream struct {
 
 func (m *mailbox) stopDownload() {
 	if m.download != nil {
-		m.download.reader.Close()
+		if m.download.reader != nil {
+			m.download.reader.Close()
+		}
 		m.download = nil
 	}
 }
@@ -47,6 +50,12 @@ func legacyDownload(f file, r io.Reader) response {
 }
 
 func (m *mailbox) openDownload(q request, src io.Reader, index int, progress func() int) (response, error) {
+	// Part zero is an explicit download of the original complete RFC 822
+	// message. Section-only or clipped reads are never used as originals.
+	if index == 0 && q.Chunked && q.Op == "download" {
+		m.download = &downloadStream{ticket: rand.Text(), folder: q.Folder, uid: q.UID, validity: q.Validity, name: "MAIL-" + strconv.FormatUint(uint64(q.UID), 10) + ".eml", body: src, progress: progress}
+		return m.downloadBlock()
+	}
 	r, _ := mail.CreateReader(src)
 	if r == nil {
 		return fail("decode"), nil

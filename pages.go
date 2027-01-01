@@ -43,22 +43,29 @@ func (c *readingCache) keepPage(p summaryPage) {
 }
 
 func (c *readingCache) updateFlag(uid uint32, flag string, value bool) {
+	if c.page.partial {
+		updatePageFlag(c.page, uid, flag, value)
+	}
 	for _, p := range c.pages {
-		if _, ok := p.rows[uid]; !ok {
+		updatePageFlag(p, uid, flag, value)
+	}
+}
+func updatePageFlag(p summaryPage, uid uint32, flag string, value bool) {
+	if _, ok := p.rows[uid]; !ok {
+		return
+	}
+	for i := range p.messages {
+		row := &p.messages[i]
+		if row.UID != uid {
 			continue
 		}
-		for i := range p.messages {
-			row := &p.messages[i]
-			if row.UID != uid {
-				continue
-			}
-			if flag == "read" {
-				row.Unread = !value
-			} else {
-				row.Starred = value
-			}
-			p.rows[uid] = *row
+		if flag == "read" {
+			row.Unread = !value
+		} else {
+			row.Starred = value
 		}
+		p.rows[uid] = *row
+		return
 	}
 }
 

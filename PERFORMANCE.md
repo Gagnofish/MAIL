@@ -1,3 +1,36 @@
+# MAIL 1.12 首次打开收件箱
+
+从收藏夹发出打开本机页面的请求开始，计时到 Chromium 中出现可点击的邮件行。每轮都新建标签页和本机进程，没有上次打开时留下的邮件。第一行出现后立即点开最新一封，同时记录完整的 30 行何时进入列表。再等 3.5 秒，直接打开第 19 封，不做悬停。打开正文的时间从点击单独算起。
+
+| 模拟服务器的登录响应 | 版本 | 出现可读列表 | 列表补齐 30 封 | 立即打开最新一封 | 停留后打开第 19 封 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 单独返回能力列表 | 1.11.0 | 1067 ms | 1067 ms | 189 ms | 159 ms |
+| 单独返回能力列表 | 1.12.0 | 706 ms | 825 ms | 163 ms | 24 ms |
+| 登录时附带能力列表 | 1.11.0 | 1016 ms | 1016 ms | 190 ms | 167 ms |
+| 登录时附带能力列表 | 1.12.0 | 686 ms | 848 ms | 158 ms | 22 ms |
+
+同一台 Linux 测试机、同一个无头 Chromium 进程，两个版本交替运行，各取 5 次的中位数。使用 65 封约 56 KiB 的合成纯文本邮件。以固定的 240 毫秒模拟建连，每个 IMAP 命令往返 120 毫秒，传输速率 4 MiB/s。使用真实的本机消息帧、本机阅读页和 IMAP 客户端，模拟服务器在内存中运行。脚本同时检查邮件顺序、当前选择和未读数。计时不包括 Edge 本身的启动、外部图片或附件下载。
+
+这是模拟网络下的对照。第 19 封在新版中有时间完成预读，跳读、附件多、网络慢或缓存失效时仍需等待。首次打开仍要连接 iCloud。实际耗时取决于服务器、网络和本机负载。
+
+- [Thunderbird Android 的列表读取](https://github.com/thunderbird/thunderbird-android/blob/fb74f0127de26d34b8ce0ea5897ed500ec32c389/legacy/core/src/main/java/com/fsck/k9/mailstore/DefaultMessageListRepository.kt#L46-L59)使用本地数据库，[IMAP 同步](https://github.com/thunderbird/thunderbird-android/blob/fb74f0127de26d34b8ce0ea5897ed500ec32c389/backend/imap/src/main/java/com/fsck/k9/backend/imap/ImapSync.kt#L61-L101)会区分列表、正文和较大的部分。MAIL 借鉴分阶段取得内容的做法，保留仅在当前连接内存中复用邮件的设计。
+- 已有凭据时，MAIL 在浏览器打开阅读页的同时连接和登录。登录后先选收件箱，最新 10 封和其余最多 20 封的摘要使用不重叠的范围，一次发出两组请求。第一组先到就可以点开。后一组和文件夹列表不用等正文预读或已读回执。若数量变化或结果不完整，重新请求完整列表。
+- 空闲时分组预读当前页小邮件，额外预算为 2 MiB。正文预读使用 BODY.PEEK，只有实际点开才标为已读和请求外部图片。未命中时，若与正在预读的 UID 不重叠，可以提前发出读取请求。仍然只用这一页的 IMAP 连接。
+
+## 复测首次打开
+
+需要 Go、Python Playwright 和 Chromium。在 1.12.0 源码根目录执行以下命令。两个版本使用同一份测试程序，旧版不改产品代码。
+
+```sh
+work=$(mktemp -d)
+mkdir "$work/base"
+git archive v1.11.0 | tar -x -C "$work/base"
+cp startup_measure_test.go "$work/base/"
+(cd "$work/base" && go test -c -tags measure -buildvcs=false -o "$work/old" .)
+go test -c -tags measure -buildvcs=false -o "$work/new" .
+python3 tools/startup_test.py "$work/old" "$work/new"
+```
+
 # MAIL 1.11 翻页和打开邮件
 
 使用同一台 Linux 测试机和 95 封合成邮件，每次模拟 IMAP 往返等待 120 毫秒，传输速率为 4 MiB/s。下表为各版本运行 5 次的中位数，单位为毫秒。计时从本机程序收到请求开始，到返回列表或已解析正文为止。包含序列化，不包含浏览器绘制、外部图片、连接和登录时间。

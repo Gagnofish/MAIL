@@ -25,6 +25,10 @@ const (
 )
 
 type mailbox struct {
+	applyFolders     func()
+	foldersDone      <-chan struct{}
+	warming          []imap.UID
+	tail             *inboxTail
 	afterTask        func()
 	separator        string
 	download         *downloadStream
@@ -46,7 +50,7 @@ func (m *mailbox) close() {
 
 func connect(ctx context.Context, cred credential) (inbox, error) {
 	dial := tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: 14 * time.Second},
+		NetDialer: &net.Dialer{Timeout: 14 * time.Second, FallbackDelay: 100 * time.Millisecond},
 		Config:    &tls.Config{ServerName: mailHost, MinVersion: tls.VersionTLS12},
 	}
 	// iCloud supports a short IMAP username, and requires a full email
@@ -57,7 +61,9 @@ func connect(ctx context.Context, cred credential) (inbox, error) {
 		if err != nil {
 			return nil, err
 		}
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
 		m, err := login(conn, user, cred.password)
+		stop()
 		if err == nil {
 			return m, nil
 		}
@@ -92,14 +98,30 @@ func (m *mailbox) query(q request) (response, error) {
 	if m.download != nil && time.Now().After(m.download.expires) {
 		m.stopDownload()
 	}
-	// Cached opens do not have to queue behind a previous Seen response.
-	// Never pipeline unrelated FETCH/SELECT commands through the same set.
 	if q.Folder == "" {
 		q.Folder = "INBOX"
 	}
-	if q.Op == "read" && q.Validity != 0 && m.cache.validity == q.Validity &&
-		m.cache.folder == q.Folder && m.c.Mailbox() != nil && m.readyToRead(q.UID) {
-		return m.read(q, m.cache.readOnly)
+	if q.Op == "read" && q.Validity != 0 && m.cache.validity == q.Validity && m.cache.folder == q.Folder && m.c.Mailbox() != nil {
+		if m.readyToRead(q.UID) {
+			return m.read(q, m.cache.readOnly)
+		}
+		// Disjoint UID FETCH commands can be pipelined. Never overlap with a
+		// sequence-number FETCH or another FETCH for the same message.
+		_, inHead := m.cache.page.rows[q.UID]
+		if (m.tail == nil || inHead) && (m.pending == nil || (m.warmed != nil && !slices.Contains(m.warming, imap.UID(q.UID)))) && len(m.acknowledgements) < 16 {
+			stop := time.AfterFunc(timeout, func() { m.conn.Close() })
+			defer stop.Stop()
+			return m.read(q, m.cache.readOnly)
+		}
+	}
+	quick := q.Op == "list" && q.Quick && q.Folder == "INBOX" && !q.filtered() && q.Offset == 0
+	if quick && m.cache.folder == q.Folder {
+		current := q
+		current.Validity = m.cache.validity
+		m.idle()
+		if r, ok := m.cachedPage(current); ok {
+			return r, nil
+		}
 	}
 	if q.paging() {
 		m.idle()
@@ -124,12 +146,25 @@ func (m *mailbox) query(q request) (response, error) {
 		}
 		return m.change(q)
 	}
+	var box *imap.SelectData
+	var err error
 	var discovered func()
-	if q.Op == "list" && (len(m.folders) == 0 || (!q.paging() && !q.Background)) {
-		discovered = m.beginDiscovery()
+	if quick {
+		// Don't let a post-LOGIN CAPABILITY round trip delay SELECT.
+		box, err = m.selectFolder(q.Folder, true)
+		if err == nil {
+			if box.UIDValidity != 0 && box.NumMessages > 0 {
+				return m.firstScreen(box)
+			}
+			discovered = m.beginDiscovery()
+		}
+	} else {
+		if q.Op == "list" && (len(m.folders) == 0 || (!q.paging() && !q.Background)) {
+			discovered = m.beginDiscovery()
+		}
+		reuse := q.paging() && len(m.folders) > 0 && m.cache.validity == q.Validity && time.Now().Before(m.cache.page.until)
+		box, err = m.selectFolder(q.Folder, q.Op == "list" && !reuse)
 	}
-	reuse := q.paging() && len(m.folders) > 0 && m.cache.validity == q.Validity && time.Now().Before(m.cache.page.until)
-	box, err := m.selectFolder(q.Folder, q.Op == "list" && !reuse)
 	if discovered != nil {
 		discovered()
 	}
@@ -191,7 +226,7 @@ func (m *mailbox) query(q request) (response, error) {
 	// Immutable envelope fields are reusable within one UIDVALIDITY
 	// generation. Ask only for flags when the page cannot have changed.
 	page := m.cache.page
-	minimal := !filtered && box.UIDNext != 0 && page.next == box.UIDNext && page.total == total && page.offset == q.Offset && len(page.rows) == int(end-start)
+	minimal := !filtered && !page.partial && box.UIDNext != 0 && page.next == box.UIDNext && page.total == total && page.offset == q.Offset && len(page.rows) == int(end-start)
 	fetch := func(full bool) ([]*imapclient.FetchMessageBuffer, error) {
 		opt := listOptions(full)
 		items, err := m.c.Fetch(nums, opt).Collect()
@@ -244,6 +279,9 @@ func (q request) searchCriteria() (imap.SearchCriteria, bool) {
 	var c imap.SearchCriteria
 	if q.Filter == "unread" {
 		c.NotFlag = []imap.Flag{imap.FlagSeen}
+	}
+	if q.Filter == "read" {
+		c.Flag = []imap.Flag{imap.FlagSeen}
 	}
 	if q.Filter == "starred" {
 		c.Flag = []imap.Flag{imap.FlagFlagged}
@@ -330,6 +368,11 @@ func decodeRows(items []*imapclient.FetchMessageBuffer, page summaryPage, minima
 }
 
 func (m *mailbox) activate(rows []summary, fresh bool) {
+	if m.cache.aheadOffset != m.cache.page.offset || fresh {
+		m.cache.tried = nil
+		m.cache.aheadCount = 0
+		m.cache.aheadOffset = m.cache.page.offset
+	}
 	m.cache.sizes = make(map[uint32]int64, len(rows))
 	m.cache.plans = make(map[uint32][]sectionPart)
 	for _, row := range rows {
@@ -343,7 +386,13 @@ func (m *mailbox) activate(rows []summary, fresh bool) {
 		}
 	}
 	if m.cache.validity != 0 && m.cacheableFolder(m.cache.folder) && m.pending == nil && len(m.acknowledgements) == 0 {
-		m.warm(rows)
+		if m.cache.page.partial {
+			// Most servers send ascending UIDs. Keep the first group short
+			// so the newest message doesn't trail a large warm-up batch.
+			m.warm(rows[:min(len(rows), 3)])
+		} else {
+			m.warm(rows)
+		}
 	}
 }
 

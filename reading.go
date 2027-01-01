@@ -30,6 +30,7 @@ type cachedLetter struct {
 	until time.Time
 }
 type summaryPage struct {
+	partial       bool
 	until         time.Time
 	messages      []summary
 	next          imap.UID
@@ -37,15 +38,18 @@ type summaryPage struct {
 	rows          map[uint32]summary
 }
 type readingCache struct {
-	trash    *trashSnapshot
-	page     summaryPage
-	pages    []summaryPage
-	folder   string
-	validity uint32
-	readOnly bool
-	entries  []cachedLetter
-	sizes    map[uint32]int64
-	plans    map[uint32][]sectionPart
+	aheadOffset uint32
+	aheadCount  int64
+	tried       map[uint32]bool
+	trash       *trashSnapshot
+	page        summaryPage
+	pages       []summaryPage
+	folder      string
+	validity    uint32
+	readOnly    bool
+	entries     []cachedLetter
+	sizes       map[uint32]int64
+	plans       map[uint32][]sectionPart
 }
 
 func (c *readingCache) remember(b cachedLetter) {
@@ -127,7 +131,7 @@ func (m *mailbox) readyToRead(uid uint32) bool {
 	if m.cache.find(uid) != nil {
 		return true
 	}
-	if m.warmed != nil {
+	if m.warmed != nil && slices.Contains(m.warming, imap.UID(uid)) {
 		for b := range m.warmed {
 			m.cache.remember(b)
 			if b.uid == uid {
@@ -138,7 +142,16 @@ func (m *mailbox) readyToRead(uid uint32) bool {
 	return false
 }
 
+func (m *mailbox) finishDiscovery() {
+	m.finishTail()
+	if m.applyFolders != nil {
+		m.applyFolders()
+		m.applyFolders = nil
+		m.foldersDone = nil
+	}
+}
 func (m *mailbox) finish() {
+	m.finishDiscovery()
 	if m.pending != nil {
 		<-m.pending.done
 		if m.warmed != nil {
@@ -146,6 +159,7 @@ func (m *mailbox) finish() {
 				m.cache.remember(b)
 			}
 			m.warmed = nil
+			m.warming = nil
 		}
 		m.pending = nil
 		if m.afterTask != nil {
@@ -200,6 +214,9 @@ func (m *mailbox) hint(q request) {
 }
 
 func (m *mailbox) idle() bool {
+	if !m.startupReady() {
+		return false
+	}
 	if m.pending != nil {
 		select {
 		case <-m.pending.done:
@@ -242,6 +259,7 @@ func (m *mailbox) warmBodies(rows []summary, limit int64) {
 	// One slot per requested UID. The collector must always be able to
 	// drain the socket, even when the user closes or changes folders.
 	results := make(chan cachedLetter, len(ids))
+	m.warming = ids
 	m.warmed = results
 	m.pending = m.background(func() error {
 		defer close(results)
@@ -315,7 +333,8 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 					continue
 				}
 				raw := item.BodySection[0].Bytes
-				clipped = item.RFC822Size > int64(len(raw))
+				clipped = len(raw) == 0 || (item.RFC822Size > 0 && item.RFC822Size != int64(len(raw))) ||
+					(item.RFC822Size <= 0 && len(raw) >= rawLimit)
 				b = &cachedLetter{uid: q.UID, raw: raw, seen: slices.Contains(item.Flags, imap.FlagSeen)}
 				break
 			}

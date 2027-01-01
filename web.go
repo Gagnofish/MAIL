@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
@@ -113,6 +114,13 @@ func serveTab(a *app, in io.Reader, out io.Writer) {
 	}
 	defer l.Close()
 	defer s.Close()
+	// Overlap DNS, TCP, TLS and IMAP authentication with Edge's navigation.
+	// The one-use connection is bound to this vault generation and tab.
+	if a.connect != nil && address.MatchString(c.email) && appPassword.MatchString(c.password) {
+		dial, cancel := earlyDial(c, a.connect)
+		defer cancel()
+		a.connect = dial
+	}
 	t := &webTab{launch: rand.Text(), notify: func(event string) { post(event, "") }}
 	p.tab = t
 	ended := make(chan struct{}, 2)
@@ -140,4 +148,47 @@ func serveTab(a *app, in io.Reader, out io.Writer) {
 			}
 		}
 	}
+}
+
+// Only the mailbox owner consumes this dial. A closed or abandoned tab
+// cancels the dial or closes the unclaimed connection without retaining a
+// password in the replacement function.
+func earlyDial(c credential, connectFn func(context.Context, credential) (inbox, error)) (func(context.Context, credential) (inbox, error), context.CancelFunc) {
+	type result struct {
+		box inbox
+		err error
+	}
+	ready := make(chan result)
+	ctx, cancel := context.WithCancel(context.Background())
+	email, version := c.email, c.version
+	go func(c credential) {
+		box, err := connectFn(ctx, c)
+		select {
+		case ready <- result{box, err}:
+		case <-ctx.Done():
+			if box != nil {
+				box.close()
+			}
+		}
+	}(c)
+	first := true
+	return func(req context.Context, next credential) (inbox, error) {
+		if !first {
+			return connectFn(req, next)
+		}
+		first = false
+		defer cancel()
+		if next.email != email || next.version != version {
+			cancel()
+			return connectFn(req, next)
+		}
+		select {
+		case r := <-ready:
+			return r.box, r.err
+		case <-req.Done():
+			return nil, req.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}, cancel
 }

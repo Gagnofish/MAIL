@@ -12,6 +12,7 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	Quick       bool      `json:"quick,omitempty"`
 	Scope       string    `json:"scope,omitempty"`
 	Since       string    `json:"since,omitempty"`
 	Through     string    `json:"through,omitempty"`
@@ -43,6 +44,7 @@ type request struct {
 }
 
 type response struct {
+	Partial    bool   `json:"partial,omitempty"`
 	Cached     bool   `json:"cached,omitempty"`
 	Purge      bool   `json:"purge,omitempty"`
 	Star       bool   `json:"star,omitempty"`
@@ -223,8 +225,8 @@ func (a *app) handle(ctx context.Context, q request) response {
 		if q.UID == 0 || q.Validity == 0 {
 			return fail("missing")
 		}
-	case "list", "pageHint", "folder":
-		if q.Filter != "" && q.Filter != "unread" && q.Filter != "starred" {
+	case "list", "pageHint", "folder", "expand", "ahead":
+		if q.Filter != "" && q.Filter != "unread" && q.Filter != "read" && q.Filter != "starred" {
 			return fail("input")
 		}
 	case "state", "receipt", "upload", "discardUpload":
@@ -288,6 +290,16 @@ func (a *app) handle(ctx context.Context, q request) response {
 			}
 		}
 		return a.submit(ctx, c, q)
+	}
+	if q.Op == "expand" || q.Op == "ahead" {
+		m, ok := a.box.(*mailbox)
+		if !ok {
+			return response{Warning: "refresh"}
+		}
+		if q.Op == "expand" {
+			return m.expand(q)
+		}
+		return m.ahead(q)
 	}
 	if q.Op == "pageHint" {
 		if m, ok := a.box.(*mailbox); ok && !m.prefetchPage(q) {
