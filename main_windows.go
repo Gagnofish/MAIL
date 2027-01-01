@@ -153,9 +153,9 @@ func setupFavorite() error {
 		// Do not overwrite the clipboard on upgrades or repair. Registration
 		// is per Windows user, extension loading is per Edge profile.
 		body := "打开原来的 MAIL 收藏即可。"
-		if newer("1.6.0", manifestVersion(previous)) {
+		if newer("1.10.1", manifestVersion(previous)) {
 			_ = openEdge(settings)
-			body = "请在 edge://extensions 找到 MAIL，点一次“重新加载”，再打开原收藏。"
+			body = "请在 edge://extensions 找到 MAIL，点一次“重新加载”，再打开原收藏。请保留原收藏，无需收藏临时的 127.0.0.1 地址。"
 		}
 		setupNotice("MAIL "+mailVersion+" 已就绪", body+"无需移除扩展或重新收藏。\n\n如果当前 Edge 还没有 MAIL，请在 edge://extensions 开启“开发人员模式”，点“加载解压缩的扩展”，选择以下目录。\n\n"+path)
 		return nil

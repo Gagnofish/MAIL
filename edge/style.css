@@ -184,3 +184,9 @@ body:has(#auth[open]) .panel{visibility:hidden}
 #updates button{min-width:85px}
 @media(max-width:660px){#openUpdates span{display:none}}
 @media(forced-colors:active){#autoUpdates{appearance:auto}}
+
+#bookmarkHint,#saveFavorite p{margin:0 0 16px;color:var(--muted);line-height:1.65}
+#richArea{position:relative}
+#richArea .letterSource{position:absolute;top:19px;left:0;height:1px;opacity:0;pointer-events:none}
+.letterPage{display:flow-root;contain:layout paint style;isolation:isolate;overflow:auto;color-scheme:light;background:#fff;color:#191919}
+.letterPage.simple{color-scheme:light dark;background:transparent;color:var(--text)}

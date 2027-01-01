@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -162,9 +163,56 @@ var imageClient = &http.Client{
 }
 
 type imageFailure struct {
+	Public string `json:"public,omitempty"`
 	Key    string `json:"key"`
 	Reason string `json:"reason"`
 }
+
+// Offer the browser a second route only for a small set of public static
+// assets. Do not expose other source URLs, beacon paths or tracking queries.
+func publicArtwork(address string) string {
+	u, err := url.Parse(address)
+	if err != nil || !imageAddress(u) || u.RawPath != "" || u.Fragment != "" ||
+		strings.Contains(u.Path, "..") || strings.ContainsAny(u.Path, "\\%") || len(address) > 2048 {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "avatars.githubusercontent.com" {
+		if !avatarPath.MatchString(u.Path) {
+			return ""
+		}
+		args, err := url.ParseQuery(u.RawQuery)
+		if err != nil {
+			return ""
+		}
+		for name, values := range args {
+			if (name != "s" && name != "v" && name != "size") || len(values) != 1 || !avatarArg.MatchString(values[0]) {
+				return ""
+			}
+		}
+		return u.String()
+	}
+	if u.RawQuery != "" || !publicRaster.MatchString(u.Path) {
+		return ""
+	}
+	switch host {
+	case "www.gstatic.com", "ssl.gstatic.com":
+		return u.String()
+	case "www.google.com":
+		if strings.HasPrefix(u.Path, "/images/branding/") {
+			return u.String()
+		}
+	case "services.google.com":
+		if strings.HasPrefix(u.Path, "/fh/files/emails/") {
+			return u.String()
+		}
+	}
+	return ""
+}
+
+var avatarPath = regexp.MustCompile("^/(u|in|oa|ml)/[0-9]{1,15}$")
+var avatarArg = regexp.MustCompile("^[0-9]{1,5}$")
+var publicRaster = regexp.MustCompile("(?i)^/[a-z0-9_./-]+[.](png|webp|gif|jpe?g|avif)$")
 
 func imageError(err error) string {
 	if errors.Is(err, invalidProxy) {
@@ -274,7 +322,11 @@ func (r *response) loadBatch(ctx context.Context, client *http.Client) {
 				reason = "size"
 			}
 			if reason != "" {
-				r.Failures = append(r.Failures, imageFailure{Key: s.key, Reason: reason})
+				problem := imageFailure{Key: s.key, Reason: reason}
+				if reason == "dns" || reason == "network" || reason == "timeout" {
+					problem.Public = publicArtwork(s.address)
+				}
+				r.Failures = append(r.Failures, problem)
 				return
 			}
 			total += len(p.Data)

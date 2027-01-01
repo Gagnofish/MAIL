@@ -7,7 +7,7 @@ go mod download
 go mod verify
 go test ./...
 go vet ./...
-go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.10.0 --product-version 1.10.0
+go run github.com/tc-hib/go-winres@v0.3.3 simply --icon edge/icon256.png --arch amd64,arm64 --manifest gui --product-name MAIL --file-description MAIL --original-filename MAIL.exe --file-version 1.10.1 --product-version 1.10.1
 $env:CGO_ENABLED = '0'
 $env:GOOS = 'windows'
 $env:GOARCH = 'amd64'
@@ -26,12 +26,12 @@ ARM64 设备将 GOARCH 设置为 arm64。go-winres 只用于生成信封图标�
 - favorites.go 安装本机程序、嵌入的扩展和本机消息清单。固定目录位于当前用户的本地应用数据目录。扩展使用 Edge 的 nativeMessaging 权限来启动程序，不写入收藏夹和 Edge 配置文件。
 - release.go 从仓库 1518874974 查询最新正式版，要求两个下载均由 GitHub Actions 上传。除 HTTPS 和固定下载地址外，还核对 API 摘要、SHA256SUMS.txt 中的 ZIP 校验值、PE 架构和扩展清单。更新依赖现有文件名及目录结构。调整扩展文件集合、权限、公钥或 CSP 前，需先发布兼容原格式的过渡版本。
 - update.go 在安装目录加跨进程锁，准备带版本号的程序，逐项替换扩展资源，最后原子替换 native-host.json。失败时使用当前程序嵌入的资源恢复。更新过程不读取 Windows 凭据、不运行压缩包内的脚本。edge/open.js 在最后一个 MAIL 标签页关闭后请求重新加载扩展。
-- app.go 限定浏览器可调用的操作，负责认证和会话变更。transport.go 处理回环接口、请求来源和扩展消息。edge/ 下是全部页面资源。
+- app.go 限定浏览器可调用的操作，负责认证和会话变更。transport.go 处理回环接口、请求来源和扩展消息。web.go 绑定本机阅读页和凭据版本，每个读信标签页由一个扩展本机消息连接维护。edge/ 下是全部页面资源。
 - mail.go 和 folders.go 负责 IMAP。reading.go 逐封接收只读预取结果，管理当前文件夹的内存缓存与已读确认。prepared.go 负责预先解析正文和每次打开时刷新图片访问标识，sections.go 根据 BODYSTRUCTURE 识别附件并复用分段读取计划。parse.go 提取 MIME 正文和附件。render.go 过滤图文内容，pictures.go 负责受限的 HTTPS 图片获取。image_proxy.go 和 image_proxy_windows.go 处理代理选择，cached_images.go 负责短时内存缓存，public_images.go 负责只读缓存的验证和过期检查。send.go 在本机估算附件编码、换行和邮件头的大小，发送时再核对 MIME 编码后的整封大小和服务器声明的 SIZE，通过 STARTTLS 发信，SMTP 确认后单独保存副本。
 - upload.go 在内存中按顺序接收浏览器发来的分块，核对一次性标识、偏移量和文件长度。download.go 通过 IMAP BODY.PEEK 分段读取附件，保持同一 MIME 解码器。转发时，stageAttachment 直接在本机内存中合并原附件和新上传的文件，只返回元数据。attachments_test.go 使用模拟数据检查文件边界、整封大小、传输损坏和账户切换。
 - 测试只连接内存管道和本机测试服务。没有真实凭据，不向外部发送邮件。Linux 下可以运行测试和交叉编译，Windows 凭据读写和 Edge 扩展安装需在 Windows 中另行验证。
 
-如需复测前端，可在安装 Python Playwright 和 Chromium 后运行 `python tools/browser_test.py`。浏览器请求在本地拦截，使用模拟数据验证回复、二次确认、快速切换、移动、断线恢复和附件大小提示。此测试不需要 iCloud 账号。
+运行 `node tools/launch_test.js` 可验证模拟扩展启动、标签页关闭和更新流程。如需复测前端，可在安装 Python Playwright 和 Chromium 后运行 `python tools/browser_test.py`。浏览器请求在本地拦截，使用模拟数据验证回复、二次确认、快速切换、移动、断线恢复和附件大小提示。此测试不需要 iCloud 账号。
 
 ## 发布新版本
 

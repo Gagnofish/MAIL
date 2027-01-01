@@ -203,6 +203,85 @@ def check(p):
     print("Approximate sizes warn, known oversized attachments stop before download")
 
 
+
+def check_reader(p):
+    """The fixture also blocks any request outside the local test and two mock images."""
+    key = "mailasset-" + "d" * 32 + "-r0"
+    logo = "https://www.gstatic.com/images/branding/googlelogo/2x/googlelogo_color_74x24dp.png"
+    avatar = "https://avatars.githubusercontent.com/u/123?s=32&v=4"
+    images = []
+    calls = []
+    template = (
+        '<div style="margin:auto;max-width:500px;border-radius:20px;background:#f7f9fc;text-align:center">'
+        f'<img alt="Logo" src="{key}" width="85" height="28">'
+        '<div style="font-size:26px;font-weight:500">Complete setup</div>'
+        '<a style="background:#1155cc;color:white;border-radius:28px;padding:16px;display:inline-block" '
+        'href="https://example.org/setup">Get started</a></div>'
+    )
+    comment = (
+        f'<p><img alt="@User" src="{key}" width="16" height="16">'
+        '<strong>Sample</strong> left a comment</p><p>Thank you for building it!</p>'
+        '<a href="https://example.org/">View the project</a>'
+    )
+    # The application inserts the pending-image placeholder before display.
+    def respond(route):
+        req = route.request
+        if req.url in (logo, avatar):
+            images.append((req.url, req.all_headers().get("referer")))
+            return route.fulfill(path=EDGE / "icon128.png", content_type="image/png",
+                                 headers={"Cross-Origin-Resource-Policy": "cross-origin"})
+        if req.url == ORIGIN + "/mail":
+            return route.fulfill(path=EDGE / "index.html", content_type="text/html", headers={
+                "Cross-Origin-Opener-Policy": "same-origin",
+                "Cross-Origin-Embedder-Policy": "credentialless",
+                "Referrer-Policy": "no-referrer",
+            })
+        if req.url == ORIGIN + "/start":
+            return route.fulfill(json={"session":"a"*64})
+        if req.url != ORIGIN + "/api":
+            return fixture(route)
+        q = req.post_data_json
+        calls.append(q["op"])
+        result = {}
+        if q["op"] == "state":
+            result = {"email":"demo@icloud.com"}
+        if q["op"] == "list":
+            result = {"total":2, "validity":1, "messages":[
+                {"uid":1,"subject":"Setup"}, {"uid":2,"subject":"Comment"}]}
+        if q["op"] == "read":
+            body = template if q["uid"] == 1 else comment
+            result = {"seen":True, "view":{"html":body, "ticket":"test", "remote":[key]}}
+        if q["op"] == "pictures":
+            pic = logo if q["uid"] == 1 else avatar
+            result = {"failures":[{"key":key,"reason":"dns","public":pic}]}
+        return route.fulfill(json=result)
+
+    p.route("**/*",respond)
+    p.goto(ORIGIN + "/mail#" + "B"*26)
+    p.wait_for_selector(".message")
+    assert p.url == ORIGIN + "/mail"
+    p.reload()
+    p.locator(".message").first.click()
+    p.wait_for_selector(".letterPage iframe:visible")
+    assert p.locator(".letterPage iframe").evaluate(
+        "(el)=>el.contentWindow.credentialless && el.contentDocument.images[0].naturalWidth===128")
+    assert p.locator(".letterPage a").get_attribute("href") == "https://example.org/setup"
+    assert p.locator(".letterPage a").evaluate("(a)=>getComputedStyle(a).borderRadius")=="28px"
+    p.emulate_media(color_scheme="dark")
+    p.locator(".message").last.click()
+    p.wait_for_selector(".letterPage.simple iframe:visible")
+    target=p.locator(".letterPage p").last
+    assert target.evaluate("(el)=>el.translate && el.ownerDocument===document")
+    assert not p.locator("#sidebar").evaluate("(el)=>el.translate")
+    target.evaluate("(el)=>el.textContent='感谢你的贡献！'")
+    p.set_viewport_size({"width":1050,"height":800})
+    p.wait_for_timeout(150)
+    assert target.inner_text()=="感谢你的贡献！"
+    assert p.locator(".letterPage a").get_attribute("href")=="https://example.org/"
+    assert images == [(logo,None),(avatar,None)] and "setup" not in calls
+    print("Local page, translated text, link preservation, responsive cards and isolated images passed")
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=which("chromium"), headless=True)
@@ -212,6 +291,10 @@ if __name__ == "__main__":
         page.set_default_timeout(6000)
         try:
             check(page)
+            reader = browser.new_page()
+            reader.set_default_timeout(6000)
+            reader.on("pageerror", lambda exc: errors.append(str(exc)))
+            check_reader(reader)
         finally:
             browser.close()
             assert not errors, errors

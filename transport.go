@@ -28,8 +28,8 @@ const (
 	requestLimit    = 18 << 20
 )
 
-// Native messaging is used only for the optional Edge extension.
-// The browser launches this process with private pipes. No listener is needed.
+// Only the registered extension can launch a browser session. Retain the
+// private RPC transport for sign-in, older tabs and loopback failures.
 func native(a *app, in io.Reader, out io.Writer) {
 	// The upload expiry timer may run even after the reader reaches EOF.
 	defer func() {
@@ -58,7 +58,7 @@ func native(a *app, in io.Reader, out io.Writer) {
 		}
 		return writeReply(out, data)
 	}
-	for {
+	for first := true; ; first = false {
 		var n uint32
 		if binary.Read(in, binary.LittleEndian, &n) != nil || n == 0 || n > requestLimit {
 			return
@@ -66,6 +66,13 @@ func native(a *app, in io.Reader, out io.Writer) {
 		b := make([]byte, n)
 		if _, err := io.ReadFull(in, b); err != nil {
 			return
+		}
+		if first && n < 256 {
+			var hello struct{ Op string }
+			if json.Unmarshal(b, &hello) == nil && hello.Op == "openWeb" {
+				serveTab(a, in, out)
+				return
+			}
 		}
 		call, r := a.prepare(ctx, b)
 		clear(b)
@@ -120,6 +127,7 @@ func writeFrame(w io.Writer, b []byte) bool {
 }
 
 type localPage struct {
+	tab         *webTab
 	a           *app
 	host, token string
 	last        atomic.Int64
@@ -131,6 +139,13 @@ func (p *localPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+	if p.tab != nil && r.URL.Path == "/mail" {
+		// On supported browsers, omit credentials for cross-origin no-cors
+		// image loads. The mail iframe itself still blocks every remote URL.
+		h.Set("Cross-Origin-Embedder-Policy", "credentialless")
+		h.Set("Content-Security-Policy", strings.Replace(h.Get("Content-Security-Policy"),
+			"img-src 'self' data: blob:;", "img-src 'self' data: blob: https://www.gstatic.com https://ssl.gstatic.com https://www.google.com/images/branding/ https://services.google.com/fh/files/emails/ https://avatars.githubusercontent.com;", 1))
+	}
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -138,6 +153,10 @@ func (p *localPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
 	if r.Host != p.host {
 		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if p.tab != nil && r.URL.Path == "/start" {
+		p.claim(w, r)
 		return
 	}
 	if r.URL.Path == "/api" {
@@ -155,7 +174,11 @@ func (p *localPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.touch()
 		h.Set("Content-Type", "application/json")
 		defer clear(data)
-		w.Write(p.a.dispatch(r.Context(), data))
+		if p.tab != nil {
+			p.serveTabAPI(w, r, data)
+		} else {
+			w.Write(p.a.dispatch(r.Context(), data))
+		}
 		p.touch()
 		return
 	}
@@ -164,7 +187,7 @@ func (p *localPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
-	if path == "/" {
+	if path == "/" || (p.tab != nil && path == "/mail") {
 		path = "/index.html"
 	}
 	ext := map[string]string{".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png"}
@@ -184,18 +207,26 @@ func (p *localPage) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // The executable opens a fresh, unguessable page session. Only the fragment
 // contains the random capability. The web app immediately removes it.
-func portable(a *app, open func(string) error) error {
+func localServer(a *app) (net.Listener, *localPage, *http.Server, error) {
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	defer l.Close()
 	var key [32]byte
 	rand.Read(key[:])
 	p := &localPage{a: a, host: l.Addr().String(), token: hex.EncodeToString(key[:])}
 	p.touch()
 	s := &http.Server{Handler: p, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192}
+	return l, p, s, nil
+}
+
+func portable(a *app, open func(string) error) error {
+	l, p, s, err := localServer(a)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
 	defer s.Close()
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(l) }()

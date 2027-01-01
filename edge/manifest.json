@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MAIL",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "收藏 MAIL 页面，点击即可打开 iCloud 收件箱。使用本机 Windows 凭据登录。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAofUFCScL/d2SrO/VIqSMHTrowxlx44Z1lRUuvXZKPnhdFlV9CDU0lDL8xGcwOglgldC5aeN7BWWRAvyv/40s29VSacH2pV9uWcc0pTRWmASdyW8eMywLKyPToqE7d5FD6ciS19qZqF6ipVoRmHu8gPZyR7lNKC38DdNf2kYAAkzsQ2mxXHHCISr+1iWtv6yB3oifb1nYbcmTuNAtpdJ+5zfq3Xnv/y9ChdFS2nlRjLjzLWq3uordHLZd6PFBwCVeC6fHhzJcGVmtyLdaumDbs0zRJA2W647SYlDaUtgCjSbU0Te8tWCqIBP+9zzM8HSWTv5oQDDzI2bqSA5dHEwUHwIDAQAB",
   "permissions": [

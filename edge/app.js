@@ -2,15 +2,28 @@
 const $ = id => document.getElementById(id);
 const extension = location.protocol === "chrome-extension:";
 let favoriteTip = extension && location.hash === "#favorite";
-if (favoriteTip) history.replaceState(null, "", location.pathname);
+const privatePage = extension && location.hash === "#private";
+const signInOnly = extension && location.hash === "#login";
+const local = location.hostname==="127.0.0.1" && location.protocol==="http:";
+const webReader = local && location.pathname==="/mail";
+const launchKey = local ? location.hash.slice(1) : "";
+if (favoriteTip || signInOnly || launchKey) history.replaceState(null,"",location.pathname);
 let token = "";
-if (!extension && location.hostname === "127.0.0.1") {
-  const fragment = location.hash.slice(1);
-  if (fragment) {
-    history.replaceState(null, "", "/");
-    if (/^[a-f0-9]{64}$/.test(fragment)) sessionStorage.setItem("window", fragment);
+async function claimSession() {
+  if (!local) return;
+  if (launchKey && !token) {
+    let key = launchKey;
+    if (webReader) {
+      const res = await fetch("/start",{method:"POST",credentials:"omit",cache:"no-store",
+        redirect:"error",headers:{"X-Mail-Launch":launchKey}});
+      if (!res.ok) throw new Error("offline");
+      key = (await res.json()).session;
+    }
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new Error("offline");
+    token=key;
+    try {sessionStorage.setItem("window",token);} catch {}
   }
-  token = sessionStorage.getItem("window") || "";
+  if (!token) token=sessionStorage.getItem("window") || "";
 }
 
 let port, callNumber = 0;
@@ -54,7 +67,7 @@ async function api(op, data = {}, signal) {
   const resp = await fetch("/api", {
     method:"POST", credentials:"omit", cache:"no-store", redirect:"error",
     headers:{"Content-Type":"application/json","X-Mail-Session":token},
-    signal, body:JSON.stringify(req)
+    signal, keepalive:op==="leave", body:JSON.stringify(req)
   });
   if (!resp.ok) throw new Error("offline");
   return resp.json();
@@ -116,6 +129,14 @@ function clearMail() {
 }
 function showForm(reason = "") {
   clearMail();
+  $("saveFavorite").hidden = true;
+  if (webReader) {
+    // Password entry always stays on the protected extension origin.
+    showUnavailable(reason || "请从 Edge 收藏夹重新打开 MAIL。");
+    if (token) api("webLogin").catch(()=>{});
+    return;
+  }
+  $("bookmarkHint").hidden = !extension || signInOnly || !favoriteTip;
   $("onboard").hidden = false;
   $("inbox").hidden = true;
   $("login").hidden = false;
@@ -128,11 +149,17 @@ function offline(message) {
   if ($("write").open || sending) return;
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   email = "";
-  showForm();
+  clearMail();
+  showUnavailable(message);
+}
+function showUnavailable(message) {
+  $("onboard").hidden = false;
+  $("inbox").hidden = $("saveFavorite").hidden = true;
   $("login").hidden = true;
   $("unavailable").hidden = false;
   $("reason").textContent = message || (extension ?
     "无法连接本机程序。请关闭 MAIL 标签页，双击从 GitHub 下载的最新版 MAIL 程序，再打开收藏的 MAIL。" :
+    webReader ? "本次阅读已结束。请点原来的 MAIL 收藏夹重新打开。" :
     "这是临时页面。请用 --portable 重新打开，或双击下载的 MAIL 程序设置收藏夹。");
 }
 function loginStatus(value, pending = false) {
@@ -148,10 +175,7 @@ function showMail() {
   filter = search = "";
   offset = 0;
   load();
-  if (favoriteTip) {
-    favoriteTip = false;
-    toast("按 Ctrl+D，把 MAIL 保存到 Edge 收藏夹。", 12000);
-  }
+
 }
 // Updates have a separate request path. A slow GitHub connection must not
 // delay the first inbox, change the selected message, or interrupt a draft.
@@ -253,22 +277,60 @@ async function startupState() {
   }
   throw new Error("offline");
 }
+async function enterMail() {
+  if (extension && !privatePage) {
+    try {
+      const r=await chrome.runtime.sendMessage({op:"openWeb"});
+      if (r?.event==="open" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/mail#[a-zA-Z0-9_-]{24,80}$/.test(r.url)) {
+        location.replace(r.url);
+        return;
+      }
+      if (r?.event==="signin") {email="";showForm();return;}
+    } catch { /* A previous worker or blocked local listener can use the private pipe. */ }
+    if (!email) {
+      const state=await startupState();
+      if (state.error) return offline(describe(state.error));
+      email=state.email || "";
+    }
+    if (!email) return showForm();
+    showMail();
+    toast("已用扩展模式打开，本次无法使用网页翻译。");
+    setTimeout(backgroundUpdate,1500);
+    return;
+  }
+  showMail();
+}
+$("enterMail").onclick=()=>{
+  favoriteTip=false;
+  enterMail().catch(()=>offline());
+};
 async function start() {
   if ($("write").open || sending) return;
   try {
+    if (extension && !privatePage && !favoriteTip && !signInOnly) return await enterMail();
+    await claimSession();
     const state = await startupState();
     if ($("write").open || sending) return;
     if (state.error) return offline(describe(state.error));
     email = state.email || "";
-    if (email) showMail();
-    else showForm();
+    if (extension && favoriteTip && email) {
+      $("onboard").hidden = $("saveFavorite").hidden = false;
+      $("unavailable").hidden = $("login").hidden = true;
+      return;
+    }
+    if (email && !signInOnly) showMail();
+    else {
+      showForm();
+      if (signInOnly) $("address").value=email;
+    }
     setTimeout(backgroundUpdate,1500);
   } catch { offline(); }
 }
 $("retry").onclick = start;
-$("backToInbox").onclick = showMail;
+$("backToInbox").onclick = ()=>enterMail().catch(()=>offline());
 $("login").onsubmit = async e => {
   e.preventDefault();
+  if (webReader) return;
   if (busy) return;
   const addr = $("address").value.trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9._+-]{0,63}@(icloud|me|mac)\.com$/.test(addr)) return loginStatus(messages.address);
@@ -308,7 +370,7 @@ function authInfo(value,pending=false) {
 }
 $("verify").onsubmit = async e => {
   e.preventDefault();
-  if (busy || !$("auth").open) return;
+  if (webReader || busy || !$("auth").open) return;
   if (!/^[a-z0-9]{4}(-[a-z0-9]{4}){3}$/i.test($("secret").value.trim())) {
     authInfo(messages.format);
     $("secret").select();
@@ -327,7 +389,7 @@ $("verify").onsubmit = async e => {
     if (r.error) return authInfo(describe(r.error));
     $("auth").close();
     email = r.email;
-    showMail();
+    await enterMail();
   } catch { offline(); }
   finally {
     busy = false;
@@ -553,6 +615,24 @@ function fitLetter(v) {
     if (v !== currentView || $("richArea").hidden) return;
     const f = v.frame, doc = f.contentDocument;
     if (!doc?.body || !f.clientWidth) return;
+    if (v.surface) {
+      const resized=v.layoutWidth!==f.clientWidth;
+      v.layoutWidth=f.clientWidth;
+      try { v.syncStyles(!resized); }
+      catch {
+        v.surface.remove();
+        v.surface=null;
+        v.frame.classList.remove("letterSource");
+        v.frame.removeAttribute("aria-hidden");
+        v.frame.inert=false;
+        fitLetter(v);
+        return;
+      }
+      v.surface.style.zoom="1";
+      const natural=v.surface.scrollWidth;
+      if (natural>f.clientWidth+1) v.surface.style.zoom=String(Math.max(.4,f.clientWidth/natural));
+      return;
+    }
     const root = doc.documentElement;
     root.style.setProperty("zoom","1","important");
     f.style.height = "1px";
@@ -618,6 +698,204 @@ function updatePictures(v) {
   for (const apply of v.bindings) apply();
   fitLetter(v);
 }
+// Keep all message HTML, CSS rules and media queries inside the scriptless
+// frame. Reconstruct ordinary reading content in the top-level document for
+// translators that only walk the active page. Never import markup, IDs,
+// class names, event attributes, style text or form controls from the mail.
+const readingTags = new Set(("div span p br hr wbr h1 h2 h3 h4 h5 h6 blockquote pre code samp kbd var sub sup "+
+  "ins del big small b i strong em u s strike a img figure figcaption table caption thead tfoot tbody "+
+  "col colgroup tr td th bdi bdo cite abbr dfn mark q time ul ol li dl dt dd ruby rt rp").split(" "));
+const readingStyle = ("display box-sizing width min-width max-width height min-height max-height "+
+  "margin-top margin-bottom margin-left margin-right padding-top padding-bottom padding-left padding-right "+
+  "font-family font-weight font-size font-style font-variant-caps letter-spacing word-spacing line-height color "+
+  "text-align text-transform text-indent text-decoration-line text-decoration-style text-decoration-color "+
+  "vertical-align white-space overflow-wrap word-break direction unicode-bidi visibility opacity "+
+  "background-color background-position-x background-position-y background-repeat background-size "+
+  "border-collapse border-spacing table-layout caption-side list-style-type list-style-position object-fit object-position "+
+  "float clear flex-direction flex-wrap flex-grow flex-shrink flex-basis justify-content align-items align-self "+
+  "row-gap column-gap border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius").split(" ");
+function localImage(v,url) {
+  return url && (v.localURLs.has(url) || /^data:image\/(png|gif|jpeg|jpg|webp|avif|bmp|x-icon);base64,[a-z0-9+/=\s]+$/i.test(url));
+}
+function setArtwork(v,src,dst,style) {
+  const bg = style.backgroundImage;
+  const one = /^url\("([^"]+)"\)$/.exec(bg);
+  const gradient = /^(?:linear|radial)-gradient\([a-z0-9 .,()%+-]+\)$/i.test(bg) && !/url|image|paint/i.test(bg);
+  dst.style.backgroundImage = gradient || (one && localImage(v,one[1])) ? bg : "none";
+  if (src.localName!=="img") return;
+  const source = src.getAttribute("src") || "";
+  const key = source.startsWith(pendingPixel) ? source.slice(pendingPixel.length) : "";
+  const current = [src.currentSrc,src.src].find(url=>localImage(v,url));
+  const remote = v.browserImages.get(src);
+  if (remote) {
+    // Never put the fallback URL in the top document's image cache.
+    const {frame,img}=remote;
+    frame.style.cssText=dst.style.cssText;
+    frame.style.display=style.display==="none" ? "inline-block" : style.display;
+    frame.style.pointerEvents="none";
+    frame.style.border="0";
+    const w=parseFloat(frame.style.width) || img.naturalWidth;
+    const h=parseFloat(frame.style.height) || img.naturalHeight;
+    if (frame.style.width==="auto") frame.style.width=Math.round(h*img.naturalWidth/img.naturalHeight)+"px";
+    if (frame.style.height==="auto") frame.style.height=Math.round(w*img.naturalHeight/img.naturalWidth)+"px";
+    dst.style.display="none";
+    return;
+  }
+  if (current) {
+    if (dst.getAttribute("src")!==current) dst.src=current;
+    dst.style.display=style.display;
+  } else {
+    dst.removeAttribute("src");
+    // A failed logo can still convey information through its original alt.
+    dst.style.display=dst.alt && v.failed.has(key) ? "inline-block":"none";
+  }
+}
+function copyAppearance(v,src,dst,imagesOnly=false) {
+  const css = src.ownerDocument.defaultView.getComputedStyle(src);
+  if (!imagesOnly) {
+    // Typed OM retains auto and percentage widths instead of freezing the
+    // original line breaks. Translated paragraphs can wrap and grow.
+    const map = src.computedStyleMap();
+    const style = dst.style;
+    for (const prop of readingStyle) {
+      const val = map.get(prop);
+      if (val!=null) style.setProperty(prop,String(val));
+    }
+    for (const side of ["Top","Right","Bottom","Left"]) {
+      const prop = "border"+side;
+      if (css[prop+"Style"]!=="none" || style[prop]) style[prop]=css[prop];
+    }
+    if (css.fontWeight==="500" && parseFloat(css.fontSize)>=20) style.fontWeight="600";
+    if (css.overflowX==="hidden" && css.overflowY==="hidden") style.overflow="hidden";
+    if (src.localName==="body" && src.ownerDocument.documentElement.lang) {
+      dst.lang=src.lang || src.ownerDocument.documentElement.lang;
+    }
+    if (v.simple) {
+      const color=css.color;
+      if (src.closest("a[href]")) style.color="var(--accent)";
+      else if (color==="rgb(0, 0, 0)") style.color="var(--text)";
+      else if (/^rgb\((\d+), \1, \1\)$/.test(color)) style.color="var(--muted)";
+      if (css.lineHeight==="normal") style.lineHeight="1.55";
+      if (src.localName==="body") style.fontSize="16px";
+    }
+  }
+  if (src.localName==="img" || css.backgroundImage!=="none" || dst.style.backgroundImage) {
+    setArtwork(v,src,dst,css);
+  }
+}
+function buildReader(v,doc) {
+  if (!webReader || !doc.body.computedStyleMap || doc.body.getElementsByTagName("*").length>2000) return;
+  const pairs = [], art = [];
+  const surface = document.createElement("div");
+  surface.className="letterPage";
+  surface.translate=true;
+  v.outputImages = new Map();
+  v.localURLs = new Set(v.blobs.values());
+  v.simple = !doc.querySelector('table,style:not(:first-of-type),[background],[bgcolor],[style*="background" i],[style*="position:" i]');
+  function copy(src,depth) {
+    if (depth>110) throw new Error("layout");
+    if (src.nodeType===3) return document.createTextNode(src.data);
+    if (src.nodeType!==1 || src.namespaceURI!=="http://www.w3.org/1999/xhtml" ||
+        ["style","source","link","script","template","meta"].includes(src.localName)) return null;
+    const kind = src.localName;
+    const dst = document.createElement(readingTags.has(kind) ? kind : "div");
+    dst.style.all="revert";
+    if (src.lang) dst.lang=src.lang;
+    if (kind==="td" || kind==="th") {
+      dst.rowSpan=src.rowSpan;
+      dst.colSpan=src.colSpan;
+    }
+    if (kind==="a" && src.hasAttribute("href")) {
+      const url = new URL(src.getAttribute("href"));
+      if (["https:","http:"].includes(url.protocol) && !url.username && !url.password) {
+        dst.href=url.href;
+        dst.target="_blank";
+        dst.rel="noopener noreferrer nofollow";
+      }
+    }
+    if (kind==="img") {
+      v.outputImages.set(src,dst);
+      dst.alt=src.alt;
+      dst.referrerPolicy="no-referrer";
+    }
+    copyAppearance(v,src,dst);
+    pairs.push([src,dst]);
+    if (kind==="img" || dst.style.backgroundImage || src.hasAttribute("background")) art.push([src,dst]);
+    for (const child of src.childNodes) {
+      const next = copy(child,depth+1);
+      if (next) dst.append(next);
+    }
+    return dst;
+  }
+  surface.classList.toggle("simple",v.simple);
+  surface.append(copy(doc.body,0));
+  v.surface=surface;
+  v.syncStyles = imagesOnly=>{
+    v.localURLs=new Set(v.blobs.values());
+    for (const [src,dst] of imagesOnly ? art : pairs) copyAppearance(v,src,dst,imagesOnly);
+  };
+  v.frame.inert=true;
+  v.frame.tabIndex=-1;
+  v.frame.setAttribute("aria-hidden","true");
+  v.frame.classList.add("letterSource");
+  v.frame.parentNode.append(surface);
+}
+
+// Only the native renderer can nominate a public static asset. No arbitrary
+// mail URL, private address, proxy exception or credential is passed through.
+async function browserArtwork(v,id,problem) {
+  if (!v.surface || !problem?.public || !window.crossOriginIsolated ||
+      !("credentialless" in HTMLIFrameElement.prototype) || !["dns","timeout","network"].includes(problem.reason)) return false;
+  const sources=[...(v.nodes.get(id)||[])].filter(n=>n.localName==="img" && !v.browserImages.has(n) &&
+    n.getAttribute("src")===pendingPixel+id && v.outputImages.has(n));
+  if (!sources.length || sources.length>8 || v.browserImages.size+sources.length>24) return false;
+  const url = new URL(problem.public);
+  if (url.protocol!=="https:" || url.username || url.password || url.port ||
+      !["www.gstatic.com","ssl.gstatic.com","www.google.com","services.google.com","avatars.githubusercontent.com"].includes(url.hostname)) return false;
+  const tasks=sources.map(src=>new Promise(resolve=>{
+    const dst=v.outputImages.get(src);
+    const frame=document.createElement("iframe");
+    frame.credentialless=true;
+    frame.referrerPolicy="no-referrer";
+    frame.tabIndex=-1;
+    frame.setAttribute("sandbox","allow-same-origin");
+    frame.title=src.alt || "邮件图片";
+    frame.style.display="none";
+    let finished=false;
+    const cancel=()=>finish(null);
+    const timer=setTimeout(cancel,8000);
+    function finish(img) {
+      if (finished) return;
+      finished=true;
+      clearTimeout(timer);
+      v.abort.signal.removeEventListener("abort",cancel);
+      if (img && v===currentView && img.naturalWidth && img.naturalWidth*img.naturalHeight<=12000000) {
+        v.browserImages.set(src,{frame,img});
+        resolve(true);
+      } else {
+        frame.remove();
+        resolve(false);
+      }
+    }
+    v.abort.signal.addEventListener("abort",cancel,{once:true});
+    frame.onload=()=>{
+      const doc=frame.contentDocument;
+      if (finished || !doc?.body || !doc.defaultView.credentialless) return cancel();
+      const img=doc.createElement("img");
+      img.referrerPolicy="no-referrer";
+      img.style.cssText="display:block;width:100%;height:100%";
+      doc.body.append(img);
+      img.src=url.href;
+      img.decode().then(()=>finish(img),cancel);
+    };
+    frame.srcdoc='<!doctype html><meta name="referrer" content="no-referrer"><body style="margin:0;overflow:hidden;height:100vh">';
+    dst.after(frame);
+  }));
+  const ok=(await Promise.all(tasks)).every(Boolean);
+  if (ok) v.failed.delete(id);
+  return ok;
+}
+
 function showRich(view,key) {
   const frame = document.createElement("iframe");
   frame.title = "图文邮件正文";
@@ -626,7 +904,7 @@ function showRich(view,key) {
   // top navigation, frames and automatic downloads remain disabled.
   frame.setAttribute("sandbox","allow-same-origin allow-popups allow-popups-to-escape-sandbox");
   const v = {frame,blobs:new Map(),bytes:0,abort:new AbortController(),width:0,
-             bindings:[],key,ticket:view.ticket,failed:new Map(),busy:false};
+             bindings:[],key,ticket:view.ticket,failed:new Map(),browserImages:new Map(),busy:false};
   currentView = v;
   frame.onload = () => {
     if (v !== currentView || !frame.contentDocument?.body) return;
@@ -634,6 +912,8 @@ function showRich(view,key) {
       if (v === currentView) fitLetter(v);
     },true);
     bindPictures(v);
+    try { buildReader(v,frame.contentDocument); }
+    catch { /* Unusual/oversized layouts keep the original isolated reader. */ }
     if (!v.started && view.remote?.length) {
       v.started=true;
       requestAnimationFrame(()=>loadPictures(v,view.remote));
@@ -721,7 +1001,9 @@ async function loadPictures(v,keys) {
           if (v !== currentView) return;
           const pic = r.images?.find(p => p.key === id);
           if (!pic) {
-            const reason = r.failures?.find(f => f.key === id)?.reason;
+            const problem=r.failures?.find(f => f.key === id);
+            if (await browserArtwork(v,id,problem)) continue;
+            const reason=problem?.reason;
             v.failed.set(id,reason || (r.error === "missing" ? "missing" : "network"));
             continue;
           }
@@ -749,6 +1031,7 @@ async function loadPictures(v,keys) {
   }
   await Promise.all(Array.from({length:Math.min(5,keys.length)},worker));
   v.busy = false;
+  if (v===currentView) fitLetter(v);
   showPictureStatus(v);
 }
 $("retryPictures").onclick = () => {
@@ -1506,6 +1789,9 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) resumeInbox();
 });
 window.addEventListener("online",()=>recoverPage(true));
-window.addEventListener("pagehide", clearMail);
+window.addEventListener("pagehide", ()=>{
+  if (webReader && token) api("leave").catch(()=>{});
+  clearMail();
+});
 window.addEventListener("pageshow", e => {if (e.persisted) start();});
 start();

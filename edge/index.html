@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" spellcheck="false" translate="no">
+<html spellcheck="false">
 <head>
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
@@ -18,10 +18,15 @@
   <symbol id="paperclip" viewBox="0 0 24 24"><path d="M20 12 11 21A6 6 0 0 1 3 12L13 2a4 4 0 0 1 6 6L9 18a2 2 0 0 1-3-3l9-9"/></symbol>
   <symbol id="star" viewBox="0 0 24 24"><path d="m12 2 3 7 7 .5-5.4 5 1.6 7-6.2-3.7-6.2 3.7 1.6-7L2 9.5 9 9Z"/></symbol>
 </svg>
-<main id="onboard" hidden>
+<main translate="no" lang="zh-CN" id="onboard" hidden>
   <section class="panel">
     <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
+    <section id="saveFavorite" hidden>
+      <p>按 Ctrl+D 将此页添加到 Edge 收藏夹。以后点收藏即可打开收件箱。</p>
+      <button type="button" class="primary" id="enterMail">打开收件箱</button>
+    </section>
     <form id="login" autocomplete="off">
+      <p id="bookmarkHint" hidden>登录前按 Ctrl+D 收藏此页，以后可以直接打开收件箱。</p>
       <input id="address" placeholder="iCloud 邮箱地址" type="email" aria-label="iCloud 邮箱地址" maxlength="80" required spellcheck="false" autocapitalize="off" autocomplete="off">
       <button class="primary" id="connect" type="submit">登录</button>
       <div id="loginInfo" role="status" hidden></div>
@@ -35,7 +40,7 @@
     </section>
   </section>
 </main>
-<dialog id="auth" aria-labelledby="authTitle">
+<dialog translate="no" lang="zh-CN" id="auth" aria-labelledby="authTitle">
   <form id="verify" autocomplete="off">
     <div class="authHead">
       <img src="icon.svg" width="36" height="36" alt="">
@@ -54,7 +59,7 @@
   </form>
 </dialog>
 <main id="inbox" hidden>
-  <header>
+  <header translate="no" lang="zh-CN">
     <h1 class="brand"><img src="icon.svg" alt="">MAIL</h1>
     <button class="primary" id="new">
       <svg viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4L19 2l3 3-9 9Z"/></svg>写邮件
@@ -67,7 +72,7 @@
     <button id="logout">退出</button>
   </header>
   <div class="workspace">
-    <section id="sidebar">
+    <section translate="no" lang="zh-CN" id="sidebar">
       <div class="bar">
         <select id="folders" aria-label="邮件文件夹"><option value="INBOX">收件箱</option></select>
         <button id="searchBtn" title="搜索和筛选" aria-label="搜索和筛选" aria-expanded="false"><svg><use href="#search"/></svg></button>
@@ -88,7 +93,7 @@
     <section id="reader">
       <div id="empty">选择一封邮件</div>
       <article hidden>
-        <div class="tools">
+        <div translate="no" lang="zh-CN" class="tools">
           <button id="back" aria-label="返回"><svg class="left"><use href="#chev"/></svg></button>
           <button type="button" id="pictureStatus" popovertarget="picturePanel" aria-label="查看未加载的图片" hidden>
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m4 17 5-5 4 4 2-2 5 5M16 7v3m0 2v.1"/></svg>
@@ -107,22 +112,22 @@
             <button id="trash">移到废纸篓</button>
           </div>
         </div>
-        <h2 id="subject" dir="auto"></h2>
-        <div class="sender"><strong id="name" dir="auto"></strong> <span id="from"></span><time id="time"></time></div>
-        <div class="recipients" id="recipients"></div>
-        <div id="downloads"></div>
-        <div id="picturePanel" popover>
+        <h2 translate="yes" id="subject" dir="auto"></h2>
+        <div translate="no" lang="zh-CN" class="sender"><strong id="name" dir="auto"></strong> <span id="from"></span><time id="time"></time></div>
+        <div translate="no" lang="zh-CN" class="recipients" id="recipients"></div>
+        <div translate="no" lang="zh-CN" id="downloads"></div>
+        <div translate="no" lang="zh-CN" id="picturePanel" popover>
           <span id="pictureInfo" role="status"></span>
           <button type="button" id="retryPictures" hidden>重试</button>
         </div>
-        <div id="richArea" hidden></div>
-        <p id="body" aria-live="polite" dir="auto"></p>
-        <div id="clip" hidden>邮件较大，只显示部分内容。</div>
+        <div translate="yes" id="richArea" hidden></div>
+        <p translate="yes" id="body" aria-live="polite" dir="auto"></p>
+        <div translate="no" lang="zh-CN" id="clip" hidden>邮件较大，只显示部分内容。</div>
       </article>
     </section>
   </div>
 </main>
-<dialog id="write" aria-label="写邮件">
+<dialog translate="no" lang="zh-CN" id="write" aria-label="写邮件">
   <div class="line"><h2>写邮件</h2><button id="close" aria-label="关闭">✕</button></div>
   <div class="line"><label for="to">收件人</label><input id="to" maxlength="2048" autocomplete="off" spellcheck="false"><button id="expand">抄送 / 密送</button></div>
   <div class="line" id="ccRow" hidden><label for="cc">抄送</label><input id="cc" maxlength="2048" autocomplete="off"></div>
@@ -139,17 +144,17 @@
     <button class="primary" id="send">发送</button>
   </div>
 </dialog>
-<dialog id="resend" aria-labelledby="resendTitle" aria-describedby="resendInfo">
+<dialog translate="no" lang="zh-CN" id="resend" aria-labelledby="resendTitle" aria-describedby="resendInfo">
   <h2 id="resendTitle">上次发送结果未确认</h2>
   <p id="resendInfo">对方可能已经收到这封邮件。建议先检查“已发送”，再次发送可能造成重复。</p>
   <div class="buttons"><button id="cancelResend" class="primary" autofocus>返回写信</button><button id="doResend">仍要发送</button></div>
 </dialog>
-<dialog id="choose">
+<dialog translate="no" lang="zh-CN" id="choose">
   <h2>移到文件夹</h2>
   <select id="dest" aria-label="目标文件夹"></select>
   <div class="buttons"><button id="cancelMove">取消</button><button id="doMove" class="primary">移动</button></div>
 </dialog>
-<dialog id="updates" aria-labelledby="updateTitle">
+<dialog translate="no" lang="zh-CN" id="updates" aria-labelledby="updateTitle">
   <div class="updateLine">
     <div><h2 id="updateTitle">软件更新</h2><div id="updateVersion"></div></div>
     <img src="icon.svg" alt="" width="38">
@@ -166,12 +171,12 @@
     <button id="installNow" class="primary" hidden>立即更新</button>
   </div>
 </dialog>
-<dialog id="confirm">
+<dialog translate="no" lang="zh-CN" id="confirm">
   <h2>退出 MAIL？</h2>
   <p>这会删除本机保存的专用密码，下次需要重新登录。</p>
   <p id="forgetError" role="alert"></p>
   <div class="buttons"><button id="keep">取消</button><button id="remove" class="primary">退出</button></div>
 </dialog>
-<div id="toast" role="status" hidden></div>
+<div translate="no" lang="zh-CN" id="toast" role="status" hidden></div>
 </body>
 </html>

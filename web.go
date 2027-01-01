@@ -1,0 +1,143 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"io"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// A launch grants access to just the account and vault generation that
+// opened the tab. Re-authentication is handled by the extension, never by
+// the HTTP page that third-party translation scripts can access.
+type tabVault struct {
+	vault
+	email   string
+	version int64
+}
+
+func (v tabVault) load() (credential, error) {
+	c, err := v.vault.load()
+	if c.email != v.email || c.version != v.version {
+		return credential{}, err
+	}
+	return c, err
+}
+
+func (v tabVault) save(credential) error { return errAuth }
+
+func (v tabVault) forget() error {
+	c, err := v.load()
+	if err != nil || c.email == "" {
+		return errAuth
+	}
+	return v.vault.forget()
+}
+
+type webTab struct {
+	launch  string
+	claimed atomic.Bool
+	notify  func(string)
+	leaving atomic.Int64
+	ready   sync.Once
+}
+
+func (p *localPage) claim(w http.ResponseWriter, r *http.Request) {
+	t := p.tab
+	if r.Method != "POST" || r.Header.Get("Origin") != "http://"+p.host ||
+		subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Mail-Launch")), []byte(t.launch)) != 1 ||
+		!t.claimed.CompareAndSwap(false, true) {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	p.touch()
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"session": p.token})
+}
+
+func (p *localPage) serveTabAPI(w http.ResponseWriter, r *http.Request, data []byte) {
+	var q request
+	if !p.tab.claimed.Load() || json.Unmarshal(data, &q) != nil || q.Op == "setup" || q.AppPassword != "" {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	switch q.Op {
+	case "leave":
+		// A reload follows with a fresh state request. A navigation away
+		// releases the listener even if the browser keeps the tab open.
+		p.tab.leaving.Store(time.Now().Unix())
+		io.WriteString(w, "{}")
+		return
+	case "webLogin":
+		p.tab.notify("login")
+		io.WriteString(w, "{}")
+		return
+	case "state":
+		p.tab.leaving.Store(0)
+	}
+	resp := p.a.handle(r.Context(), q)
+	if resp.updateWork != nil {
+		resp.Update = resp.updateWork(r.Context())
+		resp.updateWork = nil
+		if resp.Update != nil && resp.Update.State == "ready" {
+			p.tab.ready.Do(func() { p.tab.notify("updated") })
+		}
+	}
+	w.Write(resp.encode(r.Context()))
+}
+
+// The service worker keeps its native pipe for exactly this tab. The
+// first frame is the only one which can start a loopback listener.
+func serveTab(a *app, in io.Reader, out io.Writer) {
+	var mu sync.Mutex
+	post := func(event string, addr string) bool {
+		b, _ := json.Marshal(map[string]string{"event": event, "url": addr})
+		mu.Lock()
+		defer mu.Unlock()
+		return writeFrame(out, b)
+	}
+	c, err := a.vault.load()
+	if err != nil || c.email == "" {
+		post("signin", "")
+		return
+	}
+	a.vault = tabVault{a.vault, c.email, c.version}
+	l, p, s, err := localServer(a)
+	if err != nil {
+		post("unavailable", "")
+		return
+	}
+	defer l.Close()
+	defer s.Close()
+	t := &webTab{launch: rand.Text(), notify: func(event string) { post(event, "") }}
+	p.tab = t
+	ended := make(chan struct{}, 2)
+	go func() { s.Serve(l); ended <- struct{}{} }()
+	go func() {
+		var one [1]byte
+		in.Read(one[:])
+		ended <- struct{}{}
+	}()
+	if !post("open", "http://"+p.host+"/mail#"+t.launch) {
+		return
+	}
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ended:
+			return
+		case now := <-tick.C:
+			if !t.claimed.Load() && now.Unix()-p.last.Load() > 45 {
+				return
+			}
+			if left := t.leaving.Load(); left != 0 && now.Unix()-left >= 12 {
+				return
+			}
+		}
+	}
+}
