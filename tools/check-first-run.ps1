@@ -60,3 +60,18 @@ function Test-MailLaunch([bool]$first) {
 Test-MailLaunch $true
 Test-MailLaunch $false
 Write-Output 'Verified standalone setup, Unicode clipboard, registration, embedded files and repeat launch.'
+
+# Test the same installed extension against an isolated sample mailbox.
+if ($env:GITHUB_REF -eq 'refs/heads/main') {
+    $mock = Join-Path $base 'ReaderTest.exe'
+    go test -c -tags reader_smoke -o $mock .
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the reader fixture' }
+    $testHost = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    $testHost.path = $mock
+    $testHost | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    Copy-Item -LiteralPath 'tools/check-reader.cjs' -Destination $base
+    npm install --prefix $base --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+    if ($LASTEXITCODE -ne 0) { throw 'Could not prepare browser test' }
+    node (Join-Path $base 'check-reader.cjs')
+    if ($LASTEXITCODE -ne 0) { throw 'Edge reader test failed' }
+}
