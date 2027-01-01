@@ -130,13 +130,22 @@ func (r *renderer) image(raw string) string {
 var dataImage = regexp.MustCompile(`(?i)^data:image/(png|gif|jpeg|jpg|webp|avif|bmp|x-icon);base64,[a-z0-9+/=\r\n]+$`)
 var cssImage = regexp.MustCompile(`(?i)url\(\s*(?:"[^"]*"|'[^']*'|[^()"'\s]*)\s*\)`)
 
+// Only queue artwork. Remote font files are neither pictures nor usable
+// under the mail frame's font policy, including URLs without extensions.
+var fontFaceRule = regexp.MustCompile(`(?is)@font-face\s*\{[^{}]*\}`)
+var fontFile = regexp.MustCompile(`(?i)[.](?:woff2?|ttf|otf|eot)(?:[?#]|$)`)
+
 func (r *renderer) css(value string) string {
+	value = fontFaceRule.ReplaceAllString(value, " ")
 	// The frame policy also denies all network loads, including @import,
 	// external fonts and CSS forms that are not recognized here.
 	return cssImage.ReplaceAllStringFunc(value, func(token string) string {
 		raw := strings.Trim(strings.TrimSpace(token[4:len(token)-1]), "'\"")
 		if strings.HasPrefix(raw, "#") {
 			return token
+		}
+		if fontFile.MatchString(raw) {
+			return "none"
 		}
 		pic := r.image(raw)
 		if pic == "" {
@@ -182,6 +191,43 @@ var safeAttrs = words(`id class width height align valign bgcolor color size fac
     dir lang title role alt aria-label colspan rowspan span nowrap headers scope hspace vspace
     leftmargin topmargin marginwidth marginheight text link vlink alink clear media sizes`)
 
+// A tiny remote beacon has no visible artwork. Respect inline CSS sizes
+// over HTML attributes and keep responsive alternatives and embedded parts.
+func invisiblePixel(n *html.Node) bool {
+	var width, height, style, src string
+	for _, attr := range n.Attr {
+		switch attr.Key {
+		case "width":
+			width = attr.Val
+		case "height":
+			height = attr.Val
+		case "style":
+			style = attr.Val
+		case "src":
+			src = strings.ToLower(strings.TrimSpace(attr.Val))
+		case "srcset":
+			return false
+		}
+	}
+	if !(strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "//")) {
+		return false
+	}
+	for property := range strings.SplitSeq(strings.ToLower(style), ";") {
+		name, value, _ := strings.Cut(property, ":")
+		switch strings.TrimSpace(name) {
+		case "width":
+			width = value
+		case "height":
+			height = value
+		}
+	}
+	tiny := func(v string) bool {
+		v = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.ToLower(v)), "!important"))
+		return v == "1" || v == "1px" || v == "0" || v == "0px"
+	}
+	return tiny(width) && tiny(height)
+}
+
 // Build a fresh allowlisted tree. No untrusted markup is inserted into the
 // application document. The browser applies an independent scriptless sandbox.
 func (r *renderer) copyNode(parent, n *html.Node) {
@@ -190,6 +236,9 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 		return
 	}
 	if n.Type != html.ElementNode || n.Namespace != "" || discardTree[n.Data] {
+		return
+	}
+	if n.Data == "img" && invisiblePixel(n) {
 		return
 	}
 	dest := parent
@@ -249,7 +298,7 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 	}
 }
 
-const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%}img[src*="#mailasset-"]:not([srcset]:not([srcset=""])):not(picture img){display:none!important}</style>`
+const framePolicy = `<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"><meta name="referrer" content="no-referrer"><style>html{color-scheme:light}body{margin:0;font-family:'Segoe UI','Microsoft YaHei UI',sans-serif;overflow-wrap:break-word}img{max-width:100%;object-fit:contain}img[src*="#mailasset-"]:not([srcset]:not([srcset=""])):not(picture img){display:none!important}</style>`
 
 func renderMail(body, location string, parts map[string]*picture) *view {
 	if body == "" {

@@ -279,6 +279,25 @@ def check_reader(p):
     assert target.inner_text()=="感谢你的贡献！"
     assert p.locator(".letterPage a").get_attribute("href")=="https://example.org/"
     assert images == [(logo,None),(avatar,None)] and "setup" not in calls
+
+    # Use a square fixture for both small icons and wide illustrations.
+    # A percentage must stay relative as the column and viewport resize.
+    p.evaluate("""(key) => {
+        resetView();
+        showRich({html:'<div style="width:80%"><img width="60%" src="'+key+'"><img width="100%" src="'+key+'"><img height="24" src="'+key+'"></div>',
+            ticket:"test",remote:[key]}, {uid:1});
+    }""", key)
+    p.locator(".letterPage iframe").nth(2).wait_for(state="visible")
+    for viewport in (1120, 1490, 890):
+        p.set_viewport_size({"width":viewport,"height":860})
+        p.wait_for_timeout(180)
+        boxes=p.locator(".letterPage iframe").evaluate_all("""(frames)=>frames.map(f=>[
+             f.offsetWidth, f.offsetHeight, f.parentElement.clientWidth
+        ])""")
+        assert len(boxes)==3 and all(abs(w-h)<=1 for w,h,_ in boxes),boxes
+        assert abs(boxes[0][0]-boxes[0][2]*.6)<2 and abs(boxes[1][0]-boxes[1][2])<2,boxes
+        assert boxes[2][:2]==[24,24],boxes
+    print("Percentage artwork and fixed-height icons preserve their proportions after resizing")
     print("Local page, translated text, link preservation, responsive cards and isolated images passed")
 
 

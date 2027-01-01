@@ -66,6 +66,8 @@ if ($env:GITHUB_REF -eq 'refs/heads/main') {
     $mock = Join-Path $base 'ReaderTest.exe'
     go test -c -tags reader_smoke -o $mock .
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the reader fixture' }
+    & $mock -test.v -test.run '^Test(ImageTunnel|SyntheticImageIP|PictureQueueOnlyIncludesArtwork)'
+    if ($LASTEXITCODE -ne 0) { throw 'Image routing test failed' }
     $testHost = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
     $testHost.path = $mock
     $testHost | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM

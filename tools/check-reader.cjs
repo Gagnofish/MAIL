@@ -50,6 +50,15 @@ async function check(legacy) {
       fs.writeFileSync(file,workerCode);
       fs.writeFileSync(manifest,installed);
     }
+    const expected="https://www.gstatic.com/mail-test/sample.png";
+    const images=[];
+    await context.route("https://**/*",async route=>{
+      const req=route.request();
+      images.push(req.url()===expected && !req.headers().referer && !req.headers().cookie);
+      if (req.url()!==expected) return route.abort();
+      return route.fulfill({path:join(extension,"icon128.png"),contentType:"image/png",
+        headers:{"Cross-Origin-Resource-Policy":"cross-origin"}});
+    });
     const initial = await context.newPage();
     const restored = legacy ? context.waitForEvent("page") : null;
     await initial.goto(bookmark,{waitUntil:"commit"});
@@ -60,17 +69,16 @@ async function check(legacy) {
       console.log("Recovered bookmark from version 1.10.0 worker");
     }
     await p.locator(".message").first().waitFor();
-    if (p.url().startsWith("chrome-extension:")) {
-      console.log("Reader fallback",await p.locator("#toast").textContent());
-      // Only log the event name, never the one-time launch URL.
-      console.log("Second handshake",await p.evaluate(async()=>{
-        try {return (await chrome.runtime.sendMessage({op:"openWeb"}))?.event;}
-        catch (e) {return e.message;}
-      }));
-    }
     assert.match(p.url(),/^http:\/\/127\.0\.0\.1:\d+\/mail$/);
     await p.locator(".message").first().click();
     await p.getByText("Translated by test extension",{exact:true}).waitFor();
+    const image=p.locator(".letterPage iframe");
+    await image.waitFor({state:"visible"});
+    const box=await image.boundingBox();
+    assert.ok(box.width>60 && Math.abs(box.width-box.height)<2,"Image aspect ratio changed");
+    assert.deepEqual(images,[true]);
+    assert.equal(await p.locator("#pictureStatus").isVisible(),false);
+    console.log("Isolated image recovery, proportional layout and tracking pixel test passed.");
     await p.reload();
     await p.locator(".message").first().waitFor();
     await p.close();

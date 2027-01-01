@@ -63,14 +63,16 @@ func (q *imageQueue) selectKeys(keys []string) response {
 	return r
 }
 
+var benchmarkNet = netip.MustParsePrefix("198.18.0.0/15")
 var nonPublic = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("192.88.99.0/24"), benchmarkNet,
 	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("2001::/23"),
 	netip.MustParsePrefix("2001:db8::/32"), netip.MustParsePrefix("2002::/16"),
 }
+var unverifiedTunnel = errors.New("image proxy tunnel unavailable")
 var dnsImage = errors.New("no public destination")
 var redirectImage = errors.New("unsupported image redirect")
 var blockedImage = errors.New("image source unavailable")
@@ -120,6 +122,30 @@ func imageAddress(u *url.URL) bool {
 	return u != nil && u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") && safeHost(u.Hostname())
 }
 
+// Virtual addresses must never pass the public-IP check. A platform
+// adapter can instead select a socket bound to a verified local TUN route.
+var imageTunnel = func(netip.Addr) *net.Dialer { return nil }
+
+// A literal, mixed DNS response, gateway or broadcast is never a proxy
+// mapping. A fake-IP resolver allocates one synthetic IPv4 address per name.
+func syntheticImageIP(host string, ips []netip.Addr) (netip.Addr, bool) {
+	if len(ips) != 1 || !safeHost(host) {
+		return netip.Addr{}, false
+	}
+	if _, err := netip.ParseAddr(strings.TrimSuffix(host, ".")); err == nil {
+		return netip.Addr{}, false
+	}
+	ip := ips[0].Unmap()
+	if !benchmarkNet.Contains(ip) {
+		return netip.Addr{}, false
+	}
+	v := ip.As4()
+	if v[2] == 0 && v[3] < 4 || v[2] == 255 && v[3] == 255 {
+		return netip.Addr{}, false
+	}
+	return ip, true
+}
+
 func imageDial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || port != "443" || !safeHost(host) {
@@ -128,6 +154,13 @@ func imageDial(ctx context.Context, network, address string) (net.Conn, error) {
 	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	if err != nil {
 		return nil, err
+	}
+	if ip, ok := syntheticImageIP(host, ips); ok {
+		if d := imageTunnel(ip); d != nil {
+			// The HTTPS transport still validates the original host name.
+			return d.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port))
+		}
+		return nil, unverifiedTunnel
 	}
 	var lastErr error = dnsImage
 	for _, ip := range ips {
@@ -217,6 +250,9 @@ var publicRaster = regexp.MustCompile("(?i)^/[a-z0-9_./-]+[.](png|webp|gif|jpe?g
 func imageError(err error) string {
 	if errors.Is(err, invalidProxy) {
 		return "proxy"
+	}
+	if errors.Is(err, unverifiedTunnel) {
+		return "tunnel"
 	}
 	if errors.Is(err, dnsImage) {
 		return "dns"
@@ -323,7 +359,7 @@ func (r *response) loadBatch(ctx context.Context, client *http.Client) {
 			}
 			if reason != "" {
 				problem := imageFailure{Key: s.key, Reason: reason}
-				if reason == "dns" || reason == "network" || reason == "timeout" {
+				if reason == "dns" || reason == "tunnel" || reason == "network" || reason == "timeout" {
 					problem.Public = publicArtwork(s.address)
 				}
 				r.Failures = append(r.Failures, problem)

@@ -769,10 +769,14 @@ function setArtwork(v,src,dst,style) {
     frame.style.display=style.display==="none" ? "inline-block" : style.display;
     frame.style.pointerEvents="none";
     frame.style.border="0";
-    const w=parseFloat(frame.style.width) || img.naturalWidth;
-    const h=parseFloat(frame.style.height) || img.naturalHeight;
-    if (frame.style.width==="auto") frame.style.width=Math.round(h*img.naturalWidth/img.naturalHeight)+"px";
-    if (frame.style.height==="auto") frame.style.height=Math.round(w*img.naturalHeight/img.naturalWidth)+"px";
+    // Keep percentages, calc() and relative units in CSS. Treating "60%"
+    // as 60 pixels flattened the artwork as the reading pane grew.
+    frame.style.aspectRatio=img.naturalWidth+" / "+img.naturalHeight;
+    if (frame.style.width==="auto" && frame.style.height==="auto") {
+      frame.style.width=img.naturalWidth+"px";
+    }
+    img.style.objectFit=style.objectFit==="fill" ? "contain" : style.objectFit;
+    img.style.objectPosition=style.objectPosition;
     dst.style.display="none";
     return;
   }
@@ -880,7 +884,7 @@ function buildReader(v,doc) {
 // mail URL, private address, proxy exception or credential is passed through.
 async function browserArtwork(v,id,problem) {
   if (!v.surface || !problem?.public || !window.crossOriginIsolated ||
-      !("credentialless" in HTMLIFrameElement.prototype) || !["dns","timeout","network"].includes(problem.reason)) return false;
+      !("credentialless" in HTMLIFrameElement.prototype) || !["dns","tunnel","timeout","network"].includes(problem.reason)) return false;
   const sources=[...(v.nodes.get(id)||[])].filter(n=>n.localName==="img" && !v.browserImages.has(n) &&
     n.getAttribute("src")===pendingPixel+id && v.outputImages.has(n));
   if (!sources.length || sources.length>8 || v.browserImages.size+sources.length>24) return false;
@@ -918,7 +922,7 @@ async function browserArtwork(v,id,problem) {
       if (finished || !doc?.body || !doc.defaultView.credentialless) return cancel();
       const img=doc.createElement("img");
       img.referrerPolicy="no-referrer";
-      img.style.cssText="display:block;width:100%;height:100%";
+      img.style.cssText="display:block;width:100%;height:100%;object-fit:contain";
       doc.body.append(img);
       img.src=url.href;
       img.decode().then(()=>finish(img),cancel);
@@ -966,14 +970,15 @@ function showRich(view,key) {
   $("richArea").replaceChildren(frame);
   v.observer.observe($("richArea"));
 }
-const canRetryImage = reason => ["network","timeout","http","format","dns","redirect","proxy"].includes(reason);
+const canRetryImage = reason => ["network","timeout","http","format","dns","tunnel","redirect","proxy"].includes(reason);
 const imageReasons = {
   network:"无法连接图片服务器，请检查网络或系统代理",
   timeout:"连接图片服务器超时",
   http:"图片服务器没有提供文件",
   format:"图片格式不支持或文件已损坏",
   size:"图片过大",
-  dns:"当前网络没有返回可用的公网地址，请检查 DNS 或系统代理",
+  dns:"图片域名没有解析到可用的公网地址，请检查 DNS 或系统代理",
+  tunnel:"图片域名使用了虚拟地址，但未找到对应的 TUN 路由。请检查代理的虚拟网卡或系统代理设置",
   redirect:"图片服务器重定向次数过多",
   proxy:"系统代理设置不可用，请检查代理地址",
   blocked:"目标地址受限，已阻止连接",

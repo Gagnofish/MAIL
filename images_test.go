@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -238,5 +239,55 @@ func TestPicturesCancelOnlyCurrentTicket(t *testing.T) {
 	}
 	if r.Error != "cancel" || len(r.Images) != 0 || len(r.Failures) != 0 || a.images != nil {
 		t.Fatal("stale picture response")
+	}
+}
+
+func TestSyntheticImageIP(t *testing.T) {
+	fake := netip.MustParseAddr("198.18.0.4")
+	for _, host := range []string{"assets.example.org", "media.example.net", "xn--fsq.example.com"} {
+		if ip, ok := syntheticImageIP(host, []netip.Addr{fake}); !ok || ip != fake {
+			t.Fatal(host)
+		}
+	}
+	if publicIP(fake) || safeHost(fake.String()) {
+		t.Fatal("synthetic address treated as public")
+	}
+	for _, host := range []string{"localhost", "internal.lan", "198.18.0.9", "mail.local", "192.168.1.1", "::ffff:7f00:1", "10.0.0.1."} {
+		if _, ok := syntheticImageIP(host, []netip.Addr{fake}); ok {
+			t.Fatal(host)
+		}
+	}
+	for _, raw := range []string{"198.18.0.0", "198.18.0.1", "198.18.0.2", "198.18.0.3", "198.18.255.255", "198.20.0.1", "0.0.0.0", "10.0.0.7", "127.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "fc00::1"} {
+		ip := netip.MustParseAddr(raw)
+		for _, ips := range [][]netip.Addr{{ip}, {ip, fake}, nil} {
+			if _, ok := syntheticImageIP("cdn.example.org", ips); ok {
+				t.Error(raw)
+			}
+		}
+	}
+}
+
+func TestPictureQueueOnlyIncludesArtwork(t *testing.T) {
+	v := renderMail(`<style>
+        @font-face {font-family:Demo; src:url("https://fonts.example.org/font?id=1") format("woff2")}
+        @font-face{src:url(https://assets.example.org/cloud.woff2)}
+        .hero{background-image:url(//cdn.example.org/panel)}
+        </style>
+        <img src="https://new.example.org/logo@2x.png" width="140" height="42">
+        <img src="https://new.example.org/open?r=one" width="1" height="1">
+        <img src="https://new.example.org/open?r=two" style="height:1px!important;width: 1px !important;">
+        <img src="https://new.example.org/banner" width="1" height="1" style="width:60%;height:auto" srcset="//images.example.org/full.webp 2x">
+        <img src="https://images.example.org/strip.svg.png" width="1" height="30">
+        <img src="https://cdn.example.org/panel" width="60%">`, "", nil)
+	if v == nil || len(v.remote) != 5 || len(v.Remote) != 5 {
+		t.Fatalf("wrong image queue: %+v", v)
+	}
+	for _, img := range v.remote {
+		if strings.Contains(img.address, "open?") || strings.Contains(img.address, "font") || strings.Contains(img.address, "woff") {
+			t.Error("non-artwork queued")
+		}
+	}
+	if strings.Contains(v.HTML, "example.org") || strings.Contains(v.HTML, "@font-face") {
+		t.Fatal("unfiltered network URL in frame")
 	}
 }
