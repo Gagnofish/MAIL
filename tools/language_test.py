@@ -81,10 +81,11 @@ def check(browser, width):
         fits()
         p.click("#discardWrite")
         p.click("#openUpdates")
-        # A background check can already have returned "limited" while
-        # the dialog is still fetching the current status.
-        p.wait_for_function('!updateJob && updateState?.state==="limited"')
-        assert ("GitHub 暂时" if zh else "GitHub’s request") in p.inner_text("#updateMessage")
+        # Sample status and rendered text together. An automatic check
+        # can start between two Playwright calls and show progress again.
+        expected="GitHub 暂时" if zh else "GitHub’s request"
+        p.wait_for_function('''label => !updateJob && updateState?.state==="limited" &&
+            document.getElementById("updateMessage").innerText.includes(label)''',arg=expected)
         fits()
         p.click("#finishUpdate")
         if len([op for op in calls if op=="language"])<=2:
