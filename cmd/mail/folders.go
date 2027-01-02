@@ -51,7 +51,7 @@ func roleOf(box *imap.ListData) string {
 func (m *mailbox) discover() { m.beginDiscovery()() }
 
 // When a large first message needs a second request, allow up to two
-// measured round trips for its MIME tree and the two neighboring PEEKs.
+// measured round trips for the MIME tree and the selective PEEK.
 // Clamp before multiplying. A ready tree releases the wait immediately.
 func discoveryGrace(elapsed time.Duration) time.Duration {
 	return 2 * min(300*time.Millisecond, max(100*time.Millisecond, elapsed))
@@ -66,17 +66,9 @@ func (m *mailbox) beginDiscovery() func() {
 	return apply
 }
 func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struct{}, headDelay time.Duration) (func(), <-chan struct{}) {
-	var options *imap.ListOptions
-	caps := m.c.Caps()
-	if caps.Has(imap.CapListExtended) {
-		// Request counters on the existing discovery command, never by
-		// issuing a separate STATUS or SEARCH for every mailbox.
-		if caps.Has(imap.CapListStatus) && !m.skipListStatus {
-			options = &imap.ListOptions{ReturnSpecialUse: caps.Has(imap.CapSpecialUse), ReturnStatus: &imap.StatusOptions{NumUnseen: true}}
-		} else if caps.Has(imap.CapSpecialUse) {
-			options = &imap.ListOptions{ReturnSpecialUse: true}
-		}
-	}
+	// Capability discovery can itself require a server round trip.
+	// The first rows are ready even if the server has not replied yet.
+	skipStatus := m.skipListStatus
 	var boxes []*imap.ListData
 	var rejectedStatus bool
 	var err error
@@ -88,6 +80,17 @@ func (m *mailbox) startDiscovery(queued chan<- struct{}, beforeList <-chan struc
 			select {
 			case <-beforeList:
 			case <-time.After(discoveryGrace(headDelay)):
+			}
+		}
+		var options *imap.ListOptions
+		caps := m.c.Caps()
+		if caps.Has(imap.CapListExtended) {
+			// Request counters on the existing discovery command, never by
+			// issuing a separate STATUS or SEARCH for every mailbox.
+			if caps.Has(imap.CapListStatus) && !skipStatus {
+				options = &imap.ListOptions{ReturnSpecialUse: caps.Has(imap.CapSpecialUse), ReturnStatus: &imap.StatusOptions{NumUnseen: true}}
+			} else if caps.Has(imap.CapSpecialUse) {
+				options = &imap.ListOptions{ReturnSpecialUse: true}
 			}
 		}
 		cmd := m.c.List("", "*", options)

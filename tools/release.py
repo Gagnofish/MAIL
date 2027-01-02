@@ -98,11 +98,12 @@ def main(tag):
 
 ## What changed
 
-- **Faster downloads on slow connections.** When a large attachment starts slowly, MAIL tests up to three read-only connections and keeps the ones that improve total speed. You can keep reading other messages.
-- **Better recovery.** MAIL can resume an interrupted range once, checking the account, mailbox and message. Closing a connection during a download no longer leaves two readers trying to finish the same data.
-- **Steadier progress.** The speed display averages the file bytes received over the last 16 seconds. After the transfer, press **Ctrl+J** in Edge and choose **Show in folder**.
+- **Faster downloads on uneven connections.** MAIL gives faster readers larger chunks and keeps transferring data while another connection signs in. It can recover once if a connection drops in the middle of a chunk or between chunks.
+- **Quicker reading.** The newest message gets priority over nearby previews. A folder count or paperclip arriving during a click no longer causes a second copy of the same message to be fetched. More PDF and archive attachments stay on the server until you need them.
+- **Responsive images.** MAIL recognizes more newsletter images and waits to fetch mobile-only artwork until the message fits the smaller layout.
+- **Save again.** Click the same attachment again within two minutes to reuse the completed file while its download entry is open. Press **Ctrl+J** in Edge and choose **Show in folder** to find it.
 
-An 8 MiB test file took 2 minutes 25 seconds in the local reader, down from 6 minutes 41 seconds with the same simulated limit per connection. If all connections share one bandwidth limit, extra connections cannot raise it.
+With a simulated slow connection and a delayed second sign-in, an 8 MiB attachment took 2 minutes 26 seconds, down from 6 minutes 41 seconds in 1.16.4. Extra connections cannot raise a shared bandwidth limit. Real iCloud speeds vary.
 
 The update keeps your original favorite and Windows sign-in. It adds no new extension permissions or on-disk mailbox cache.
 

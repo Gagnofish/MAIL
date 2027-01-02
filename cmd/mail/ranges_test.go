@@ -28,7 +28,7 @@ func TestAdaptiveAttachment(t *testing.T) {
 	}
 	wire := base64.StdEncoding.EncodeToString(payload)
 	rangeRE := regexp.MustCompile(`BODY\.PEEK\[2\.1\]<([0-9]+)\.([0-9]+)>`)
-	for _, mode := range []string{"fast", "range cap", "per reader", "shared", "custom folder", "third refused", "refused", "wrong mailbox", "wrong offset", "bad status", "slow login"} {
+	for _, mode := range []string{"fast", "range cap", "per reader", "shared", "uneven", "custom folder", "third refused", "refused", "wrong mailbox", "wrong offset", "bad status", "slow login", "delayed login"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				p, q, primary := fileFixture(t, wire, func(cmd string) string {
@@ -45,7 +45,7 @@ func TestAdaptiveAttachment(t *testing.T) {
 						t.Fatal("test must use a mailbox without background previews")
 					}
 				}
-				var total, dials, rejected atomic.Int64
+				var total, dials, rejected, requests atomic.Int64
 				var sessions []*mailbox
 				for lane := range maxFileReaders {
 					m := transcript(t, "MOVE", func(cmd string) string {
@@ -71,10 +71,16 @@ func TestAdaptiveAttachment(t *testing.T) {
 						}
 						chunk := wire[at : at+size]
 						total.Add(int64(size))
+						requests.Add(1)
 						delay := 100 * time.Millisecond
 						switch {
 						case at == 0 && mode != "fast" && mode != "range cap":
 							delay = 1200 * time.Millisecond
+						case mode == "uneven":
+							delay = delay * time.Duration(size) / fileProbe
+							if lane == 1 {
+								delay *= 2
+							}
 						case mode == "shared" && at >= 2*fileProbe:
 							delay *= 2
 						case lane > 0:
@@ -108,6 +114,9 @@ func TestAdaptiveAttachment(t *testing.T) {
 						switch mode {
 						case "refused":
 							return nil, errAuth
+						case "delayed login":
+							// The first probe finishes before this login.
+							time.Sleep(170 * time.Millisecond)
 						case "slow login":
 							<-ctx.Done()
 							return nil, ctx.Err()
@@ -129,7 +138,7 @@ func TestAdaptiveAttachment(t *testing.T) {
 				p.ServeHTTP(out, req)
 				want := int64(2)
 				switch mode {
-				case "per reader", "custom folder", "third refused":
+				case "per reader", "uneven", "custom folder", "third refused", "delayed login":
 					want = 3
 				case "fast", "range cap":
 					want = 1
@@ -142,6 +151,23 @@ func TestAdaptiveAttachment(t *testing.T) {
 				}
 				if p.a.reads.other == nil || p.a.reads.other.box != sessions[0] || p.a.reads.file != nil {
 					t.Fatal("original read-only connection was not restored")
+				}
+				if mode == "fast" {
+					// A recent good result saves a round trip on this
+					// connection. Expiry forces the next fresh probe.
+					for i, want := range []int64{1, 2} {
+						if i > 0 {
+							p.a.reads.other.fastUntil = time.Now().Add(-time.Second)
+						}
+						requests.Store(0)
+						out := httptest.NewRecorder()
+						p.ServeHTTP(out, fileRequest(t, p, q))
+						if requests.Load() != want || dials.Load() != 1 || !bytes.Equal(out.Body.Bytes(), payload) {
+							t.Fatalf("follow-up download %d: requests = %d, want %d", i, requests.Load(), want)
+						}
+					}
+				} else if !p.a.reads.other.fastUntil.IsZero() && mode == "range cap" {
+					t.Fatal("large range rejected but marked fast")
 				}
 				for i := 1; i < int(want); i++ {
 					if mode == "third refused" && i == 2 {
@@ -156,13 +182,32 @@ func TestAdaptiveAttachment(t *testing.T) {
 	}
 }
 
+func TestBalancedFileRanges(t *testing.T) {
+	const block = 128 << 10
+	r := &fileReaders{boxes: make([]*mailbox, 3)}
+	if sizes := r.balanced(block, 3*block/2); sizes != (rangeSizes{block / 2, block / 2, block / 2}) {
+		t.Fatalf("last window %v", sizes)
+	}
+	r.cost = [3]time.Duration{time.Second, 2 * time.Second, 20 * time.Second}
+	if sizes := r.balanced(block, 3*block); sizes != (rangeSizes{block, block / 2, block / 4}) {
+		t.Fatalf("weighted ranges %v", sizes)
+	}
+	for _, left := range []int64{1, 16<<10 - 1, 16 << 10, block - 1, block, 3*block + 7} {
+		sizes := r.balanced(block, left)
+		if sizes[0] <= 0 || sizes[0] > block || sizes[0] < sizes[1] || sizes[1] < sizes[2] ||
+			sizes[0]+sizes[1]+sizes[2] != min(left, block+block/2+block/4) {
+			t.Fatalf("remainder %d: %v", left, sizes)
+		}
+	}
+}
+
 // A read error releases go-imap's decoder before FetchCommand.Close.
 // Interrupt the socket itself, including in the buffered secondary range,
 // to exercise that cleanup under the race detector.
 func TestFileRangeInterruptedSocket(t *testing.T) {
 	const block = 8192
 	wire := strings.Repeat("abc", 2*block/3+1)[:2*block]
-	for _, cut := range []int{1, 3181, block - 1, block} {
+	for _, cut := range []int{-1, 0, 1, 3181, block - 1, block} {
 		t.Run(strconv.Itoa(cut), func(t *testing.T) {
 			client, server := net.Pipe()
 			defer client.Close()
@@ -180,7 +225,9 @@ func TestFileRangeInterruptedSocket(t *testing.T) {
 				if _, err = input.ReadString('\n'); err != nil {
 					return
 				}
-				fmt.Fprintf(server, "* 7 FETCH (UID 7 BODY[2.1]<%d> {%d}\r\n%s", block, block, wire[block:block+cut])
+				if cut >= 0 {
+					fmt.Fprintf(server, "* 7 FETCH (UID 7 BODY[2.1]<%d> {%d}\r\n%s", block, block, wire[block:block+cut])
+				}
 			}()
 			broken, err := login(client, "local", dummy)
 			if err != nil {
@@ -188,14 +235,15 @@ func TestFileRangeInterruptedSocket(t *testing.T) {
 			}
 			defer broken.close()
 			first := transcript(t, "MOVE", func(cmd string) string { return fileReply(wire[:block]) })
+			got := max(0, cut)
 			replacement := transcript(t, "MOVE", func(cmd string) string {
 				if strings.HasPrefix(cmd, "EXAMINE ") {
 					return "* 65 EXISTS\r\n* OK [UIDVALIDITY 42] valid\r\n"
 				}
-				if !strings.Contains(cmd, fmt.Sprintf("BODY.PEEK[2.1]<%d.%d>", block+cut, block-cut)) {
+				if !strings.Contains(cmd, fmt.Sprintf("BODY.PEEK[2.1]<%d.%d>", block+got, block-got)) {
 					t.Errorf("wrong continuation %q", cmd)
 				}
-				return fmt.Sprintf("* 7 FETCH (UID 7 BODY[2.1]<%d> {%d}\r\n%s)\r\n", block+cut, block-cut, wire[block+cut:])
+				return fmt.Sprintf("* 7 FETCH (UID 7 BODY[2.1]<%d> {%d}\r\n%s)\r\n", block+got, block-got, wire[block+got:])
 			})
 			job := &attachmentJob{email: testAddress, generation: 1, vault: &testVault{credential{testAddress, dummy, 1}},
 				folder: "INBOX", uid: 7, validity: 42, part: sectionPart{path: []int{2, 1}, size: int64(len(wire))},

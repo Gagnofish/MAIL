@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -137,4 +141,51 @@ func TestIMAPConcurrentDials(t *testing.T) {
 	}
 	wg.Wait()
 	checkLoginOrder(t, p, v.c, testAddress, testAddress)
+}
+
+func TestReaderTLSReuse(t *testing.T) {
+	for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+		t.Run(tls.VersionName(version), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+			server.TLS = &tls.Config{MinVersion: version, MaxVersion: version}
+			server.StartTLS()
+			defer server.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(server.Certificate())
+			c := credential{email: testAddress, version: 1}
+			p := &imapProfile{vault: &testVault{c: c}}
+			dial := func(want bool) {
+				cfg := p.tlsConfig(c)
+				if cfg.ServerName != mailHost || cfg.InsecureSkipVerify || cfg.MinVersion < tls.VersionTLS12 {
+					t.Fatal("IMAP certificate policy changed")
+				}
+				cfg.ServerName = "127.0.0.1"
+				cfg.RootCAs = roots
+				tr := &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}
+				defer tr.CloseIdleConnections()
+				resp, err := (&http.Client{Transport: tr}).Get(server.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if resp.TLS.DidResume != want {
+					t.Fatalf("resumed %v, expected %v", resp.TLS.DidResume, want)
+				}
+			}
+			dial(false)
+			dial(true)
+			c.version++
+			dial(false)
+			dial(true)
+			c.email = "another@icloud.com"
+			dial(false)
+			if err := p.forget(); err != nil {
+				t.Fatal(err)
+			}
+			dial(false)
+			if p.tlsConfig(credential{}).ClientSessionCache != nil {
+				t.Fatal("setup kept a session")
+			}
+		})
+	}
 }

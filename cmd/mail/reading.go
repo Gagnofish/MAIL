@@ -363,6 +363,19 @@ func (m *mailbox) readyForBodies() bool {
 	return len(m.acknowledgements) < 16
 }
 
+// Leave room for the next click. A larger first message remains
+// eligible under its own size limit. Never skip past it to warm an older one.
+func lightGroup(rows []summary) []summary {
+	var size int64
+	for i, row := range rows {
+		size += row.size
+		if i > 0 && size > 64<<10 {
+			return rows[:i]
+		}
+	}
+	return rows
+}
+
 func (m *mailbox) warm(rows []summary) {
 	m.warmBatch(m, rows, warmLimit, true, nil)
 }
@@ -377,6 +390,11 @@ func (m *mailbox) warmFrom(source *mailbox, rows []summary, limit int64) {
 type warmTrees map[imap.UID]*imapclient.FetchMessageBuffer
 
 func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool, trees warmTrees) {
+	// Page transitions and pointer hints also compete with actual clicks.
+	// The background sweep has its own adaptive width and accounting.
+	if prioritize && trees == nil && m.warmDelay > 500*time.Millisecond {
+		rows = lightGroup(rows)
+	}
 	var ids []imap.UID
 	var total int64
 	firstLimit := limit

@@ -78,6 +78,26 @@ func hasAttachment(tree imap.BodyStructure) bool {
 	return found
 }
 
+// Match mail.Reader when a sender omits Content-Disposition. A named
+// inline document still has to be downloadable. Keep the text and all
+// possible inline images. Check the actual MIME header again on assembly.
+func fileOnly(typ, name, disposition string, linked bool) bool {
+	// Generic binary data without a CID or location is never used
+	// for an image in parseMail, even when its name is ambiguous.
+	visual := possibleArtwork(typ, name) && (typ != "application/octet-stream" || linked)
+	switch disposition {
+	case "attachment":
+		return !visual || !linked
+	case "", "inline":
+		if visual || typ == "" {
+			return false
+		}
+		return disposition == "" && !strings.HasPrefix(typ, "text/") ||
+			inlineFilename(typ, name, linked) != ""
+	}
+	return false
+}
+
 func planSections(tree imap.BodyStructure) []sectionPart {
 	if _, ok := tree.(*imap.BodyStructureMultiPart); !ok {
 		return nil
@@ -113,18 +133,12 @@ func planSections(tree imap.BodyStructure) []sectionPart {
 			unsupported = true
 			return false
 		}
-		attachment := p.Disposition() != nil && strings.EqualFold(p.Disposition().Value, "attachment")
-		// Keep CID and Content-Location resources for the original HTML.
-		// A PDF or document can carry an unrelated MIME ID as well.
-		visual := strings.HasPrefix(typ, "image/") || typ == "application/octet-stream"
-		linked := visual && (p.ID != "" || (p.Extended != nil && p.Extended.Location != ""))
-		skip := attachment && !linked
-		// An inline document can be several megabytes and is not drawn as
-		// part of the message. Keep visible pictures in their MIME order.
-		if !visual && p.Disposition() != nil && strings.EqualFold(p.Disposition().Value, "inline") &&
-			inlineFilename(typ, p.Filename(), false) != "" {
-			skip = true
+		var disposition string
+		if disp := p.Disposition(); disp != nil {
+			disposition = strings.ToLower(disp.Value)
 		}
+		linked := p.ID != "" || (p.Extended != nil && p.Extended.Location != "")
+		skip := fileOnly(typ, p.Filename(), disposition, linked)
 		size := int64(p.Size)
 		if skip {
 			skipped += size
@@ -292,14 +306,20 @@ func assembleSections(parts []sectionPart, item *imapclient.FetchMessageBuffer) 
 			return nil
 		}
 		if p.deferFile {
-			disp, fields, err := mime.ParseMediaType(hdr.Get("Content-Disposition"))
-			name := fields["filename"]
+			var disp, name string
+			if value := hdr.Get("Content-Disposition"); value != "" {
+				var fields map[string]string
+				disp, fields, err = mime.ParseMediaType(value)
+				if err != nil {
+					return nil
+				}
+				name = fields["filename"]
+			}
 			if name == "" {
 				name = params["name"]
 			}
-			document := disp == "inline" && !strings.HasPrefix(typ, "image/") && typ != "application/octet-stream" &&
-				inlineFilename(typ, name, false) != ""
-			if err != nil || (disp != "attachment" && !document) {
+			linked := hdr.Get("Content-ID") != "" || hdr.Get("Content-Location") != ""
+			if !fileOnly(typ, name, disp, linked) {
 				return nil
 			}
 		}

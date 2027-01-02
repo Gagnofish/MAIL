@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"net/url"
@@ -262,10 +263,68 @@ var safeAttrs = words(`id class width height align valign bgcolor color size fac
     dir lang title role alt aria-label colspan rowspan span nowrap headers scope hspace vspace
     leftmargin topmargin marginwidth marginheight text link vlink alink clear media sizes`)
 
+// Some senders leave a one-pixel GIF in src and put the artwork in
+// a lazy-loading attribute. Recognize only an empty source or that exact
+// geometry. A real source always takes precedence over hidden metadata.
+func placeholderImage(s string) bool {
+	const prefix = "data:image/gif;base64,"
+	s = strings.TrimSpace(s)
+	if s == "" || s == "about:blank" {
+		return true
+	}
+	if len(s) < len(prefix)+16 || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return false
+	}
+	data, err := base64.StdEncoding.DecodeString(s[len(prefix) : len(prefix)+16])
+	return err == nil && len(data) >= 10 && string(data[:3]) == "GIF" && string(data[6:10]) == "\x01\x00\x01\x00"
+}
+
+// Extract only the two image attributes. No script, event handler or
+// data attribute is copied, and all URLs use the normal image policy.
+func (r *renderer) imageAttrs(dest, n *html.Node) {
+	var src, set, lazy, lazySet string
+	for _, a := range n.Attr {
+		if a.Namespace != "" {
+			continue
+		}
+		switch a.Key {
+		case "src":
+			src = a.Val
+		case "srcset":
+			set = a.Val
+		case "data-src", "data-original":
+			if lazy == "" || a.Key == "data-src" {
+				lazy = a.Val
+			}
+		case "data-srcset":
+			lazySet = a.Val
+		}
+	}
+	placeholder := placeholderImage(src)
+	if n.Data == "img" {
+		value := ""
+		if placeholder && lazy != "" {
+			value = r.image(lazy)
+		}
+		if value == "" {
+			value = r.image(src)
+		}
+		if value != "" {
+			dest.Attr = append(dest.Attr, html.Attribute{Key: "src", Val: value})
+		}
+	}
+	if strings.TrimSpace(set) == "" && (placeholder || n.Data == "source") {
+		set = lazySet
+	}
+	if value := r.srcset(set); value != "" {
+		dest.Attr = append(dest.Attr, html.Attribute{Key: "srcset", Val: value})
+	}
+}
+
 // A tiny remote beacon has no visible artwork. Respect inline CSS sizes
 // over HTML attributes and keep responsive alternatives and embedded parts.
 func invisiblePixel(n *html.Node) bool {
-	var width, height, style, src string
+	var width, height, style, src, lazy string
 	for _, attr := range n.Attr {
 		switch attr.Key {
 		case "width":
@@ -275,12 +334,18 @@ func invisiblePixel(n *html.Node) bool {
 		case "style":
 			style = attr.Val
 		case "src":
-			src = strings.ToLower(strings.TrimSpace(attr.Val))
+			src = strings.TrimSpace(attr.Val)
+		case "data-src", "data-original":
+			lazy = strings.ToLower(strings.TrimSpace(attr.Val))
 		case "srcset":
 			return false
 		}
 	}
-	if !(strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "//")) {
+	if lazy != "" && placeholderImage(src) {
+		src = lazy
+	}
+	src = strings.ToLower(src)
+	if !strings.HasPrefix(src, "https://") && !strings.HasPrefix(src, "http://") && !strings.HasPrefix(src, "//") {
 		return false
 	}
 	for property := range strings.SplitSeq(strings.ToLower(style), ";") {
@@ -324,6 +389,9 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 				}
 			}
 		}
+		if n.Data == "img" || n.Data == "source" {
+			r.imageAttrs(dest, n)
+		}
 		for _, attr := range n.Attr {
 			if attr.Namespace != "" {
 				continue
@@ -356,16 +424,6 @@ func (r *renderer) copyNode(parent, n *html.Node) {
 				attr.Val = r.css(attr.Val)
 			case "background":
 				attr.Val = r.image(attr.Val)
-			case "src":
-				if n.Data != "img" {
-					continue
-				}
-				attr.Val = r.image(attr.Val)
-			case "srcset":
-				if n.Data != "img" && n.Data != "source" {
-					continue
-				}
-				attr.Val = r.srcset(attr.Val)
 			case "href":
 				if n.Data != "a" {
 					continue

@@ -62,7 +62,7 @@ func (m *mailbox) close() {
 func (p *imapProfile) connect(ctx context.Context, cred credential) (inbox, error) {
 	dial := tls.Dialer{
 		NetDialer: &net.Dialer{Timeout: 14 * time.Second, FallbackDelay: 100 * time.Millisecond},
-		Config:    &tls.Config{ServerName: mailHost, MinVersion: tls.VersionTLS12},
+		Config:    p.tlsConfig(cred),
 	}
 	return p.authenticate(ctx, cred, func(user string) (inbox, error) {
 		conn, err := dial.DialContext(ctx, "tcp", mailHost+":993")
@@ -472,7 +472,16 @@ func (m *mailbox) activateRows(rows []summary, fresh, first bool) warmTrees {
 			// An ascending response must not put older bodies before the
 			// newest message, even on a short or already completed page.
 			trees := make(warmTrees)
-			m.warmBatch(m, rows[:min(len(rows), 3)], warmLimit, true, trees)
+			// Keep the lead message ahead of speculative neighboring
+			// bodies. On large mail, startStructures will request just
+			// its display parts. The regular sweep fills in neighbors.
+			if len(rows) > 0 && rows[0].size <= hintLimit {
+				group := rows[:min(len(rows), 3)]
+				if m.tail != nil || len(rows) <= int(firstRows) {
+					group = lightGroup(group)
+				}
+				m.warmBatch(m, group, warmLimit, true, trees)
+			}
 			return trees
 		}
 		m.warm(rows)

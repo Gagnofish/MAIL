@@ -2,6 +2,74 @@
 
 [MAIL](../README.md) starts a new iCloud connection when you open an Edge favorite. It does not keep an on-disk mailbox cache. A cold start still includes connection setup, authentication, mailbox selection and the first message list.
 
+## Reading and downloading in 1.16.5
+
+### What changed
+
+MAIL now gives the first message priority when the rest of the inbox arrives slowly. It can combine both batches of rows when they arrive within 5 ms of each other. The initial response can go out while the server is still advertising folder features. Folder counts and attachment icons can update the visible page without discarding a read already in progress. Reading ahead uses smaller groups after a slow transfer.
+
+MAIL checks the actual MIME headers before leaving a document on the server. This covers ordinary PDFs without a disposition and common document or archive files sent with a generic binary type and a Content-ID. Potential inline images stay available to the message. A lazy image can use its alternate URL when the original source is missing or a one-pixel GIF. The reader defers images used only by inactive picture sources or media-specific style sheets until the corresponding layout applies.
+
+When you click an attachment, the tab suspends speculative body requests. Explicit reads and mailbox refreshes still work. A slow additional sign-in can overlap as many as three transfer windows. The client measures different connections separately and assigns smaller ranges to slower readers. It uses the same per-file limit of three read-only connections and at most 256 KiB of out-of-order buffering. When the server allows TLS resumption, follow-up readers can reuse a TLS session ticket held in memory for the same account generation. Each still signs in to IMAP and verifies the selected mailbox.
+
+The client can reconnect once after losing a socket before or during a range. The next request starts at the first missing encoded byte. A mismatched response or missing final confirmation fails the download. A recent successful single-reader transfer over 512 KiB/s lets the same connection skip a second speed probe for 30 seconds.
+
+### Results
+
+Tests used Chromium on Linux, a local IMAP simulator, synthetic mail and 120 ms round trips unless otherwise noted. These timings exclude Windows startup and the Edge extension handoff. They do not predict speeds for a particular Apple account or proxy.
+
+Each download used an 8 MiB generated file. A per-connection cap of 28 KiB/s before decoding gives about 20.4 KiB/s of file data per connection. Each run switched messages during the download, verified every saved byte and checked that the IMAP ranges covered the encoded part exactly once. Times are single runs from click to completed browser download.
+
+| Simulated connection | 1.16.4 | 1.16.5 |
+| --- | ---: | ---: |
+| Additional reader sign-in delayed by 2.8 s | 401.3 s | 146.3 s |
+| First connection interrupted after 21,001 encoded bytes | 401.7 s | 146.3 s |
+| Second reader limited to 19 KiB/s | 208.4 s | 162.7 s |
+
+With all connections sharing a single 28 KiB/s limit, the transfer took 401.6 seconds. The extra reader stopped after the trial. On a separate run with 260 ms round trips, a folder switch and a connection interrupted inside a secondary range, the saved file matched all 8 MiB in 149.7 seconds.
+
+The inbox measurements below are median times from an immediate click to visible text over three alternating runs per version. The simulated inbox delivered 28 KiB/s per connection. The first three plain messages were about 56 KiB each. The separate document case used a short message with a large PDF. The test rejected any attempt to retrieve that PDF while opening the message.
+
+| First selection after opening MAIL | 1.16.4 | 1.16.5 |
+| --- | ---: | ---: |
+| Newest plain message | 2.10 s | 2.13 s |
+| Second plain message | 6.00 s | 2.65 s |
+| Third plain message | 4.25 s | 2.66 s |
+| Newest message with the PDF | 4.22 s | 0.24 s |
+
+Across these 12 trials per version, the first inbox rows appeared after a median of 0.78 s in 1.16.4 and 0.84 s in 1.16.5. Timing varied from run to run. The clearest gains came after clicking a message.
+
+### Reproduce the comparisons
+
+Use the [local prerequisites](BUILD.md#local-checks) in a 1.16.5 checkout. Both test binaries use the same simulator.
+
+```bash
+set -e
+base=$(mktemp -d)
+mkdir "$base/old"
+git archive v1.16.4 | tar -x -C "$base/old"
+cp cmd/mail/startup_measure_test.go "$base/old/cmd/mail/"
+(cd "$base/old" && go test -c -tags measure -buildvcs=false -o "$base/before" ./cmd/mail)
+go test -c -tags measure -buildvcs=false -o "$base/after" ./cmd/mail
+(
+  export TRIALS=1 MAIL_DOWNLOAD_WAIT=0 MAIL_DOWNLOAD_SWITCH=1 MAIL_ATTACHMENT_KIB_S=28
+  MAIL_EXTRA_DIAL_MS=2800 python3 -B tools/download_timing.py "$base/before" "$base/after"
+  MAIL_BREAK_WIRE=21001 python3 -B tools/download_timing.py "$base/before" "$base/after"
+  MAIL_SECOND_KIB_S=19 python3 -B tools/download_timing.py "$base/before" "$base/after"
+  MAIL_SHARED_KIB_S=28 MAIL_DOWNLOAD_REFRESH=1 python3 -B tools/download_timing.py "$base/after"
+  MAIL_RTT_MS=260 MAIL_DOWNLOAD_SWITCH=folder MAIL_BREAK_SEGMENT=21001 \
+    python3 -B tools/download_timing.py "$base/after"
+)
+(
+  export TRIALS=3 MAIL_CAPS=inline MAIL_FIRST=1 MAIL_INBOX_KIB_S=28
+  for uid in 65 64 63
+  do
+    MAIL_FIRST_UID="$uid" python3 -B tools/startup_test.py "$base/before" "$base/after"
+  done
+  MAIL_FILE=1 python3 -B tools/startup_test.py "$base/before" "$base/after"
+)
+```
+
 ## Slow attachments in 1.16.4
 
 The default local reader can use up to three read-only IMAP connections for one large attachment. The browser still makes one download request. MAIL keeps the inbox connection available when a separate file reader can sign in.

@@ -11,14 +11,15 @@ import (
 // changes flags or opens external images. Jobs are bound to the primary
 // session and UIDVALIDITY and share the primary's bounded memory cache.
 type readSpare struct {
-	primary  *mailbox
-	folder   string
-	validity uint32
-	ready    chan struct{}
-	cancel   context.CancelFunc
-	idle     *time.Timer
-	used     time.Time
-	box      *mailbox // immutable after ready closes
+	primary   *mailbox
+	folder    string
+	validity  uint32
+	ready     chan struct{}
+	cancel    context.CancelFunc
+	idle      *time.Timer
+	used      time.Time
+	fastUntil time.Time // only touched while exclusively borrowed by a download
+	box       *mailbox  // immutable after ready closes
 }
 
 const spareIdle = 45 * time.Second

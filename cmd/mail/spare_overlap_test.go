@@ -93,6 +93,20 @@ func TestHelperPeekSurvivesInitialExpansion(t *testing.T) {
 	if f.m.cache.page.partial || f.m.cache.page.helperPeek != peek {
 		t.Fatal("completing the initial list invalidated the active helper PEEK")
 	}
+	// A helper may also start between publishing the full list and
+	// attaching its folder counts or paperclips.
+	peek = make(chan struct{})
+	f.m.cache.page.helperPeek = peek
+	q := request{Op: "expand", Folder: "INBOX", Validity: 42}
+	for range 2 {
+		if r := f.m.expand(q); r.Warning != "" || len(r.Messages) != int(pageSize) || f.m.cache.page.helperPeek != peek {
+			t.Fatal("metadata expansion lost the current helper PEEK", r.Warning)
+		}
+	}
+	// Matching UIDs on a different snapshot cannot adopt that helper.
+	if p, ok := f.m.pageFor(q); !ok || p.helperPeek != nil {
+		t.Fatal("a live helper escaped into the back/forward cache")
+	}
 }
 
 func TestHelperPeekInvalidated(t *testing.T) {

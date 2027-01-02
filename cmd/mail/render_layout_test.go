@@ -122,3 +122,28 @@ func TestBackgroundCSSVariablesAndMalformedDeclarations(t *testing.T) {
 		t.Fatal(v.HTML)
 	}
 }
+
+func TestLazyArtwork(t *testing.T) {
+	v := renderMail(`<div>
+	    <img data-src="https://img.example.org/hero" onload="bad()">
+	    <img src="data:image/gif;base64,`+pixel64+`" data-original="https://img.example.org/logo">
+	    <img src="https://img.example.org/main" data-src="https://unused.example.org/hidden">
+	    <img width="1" height="1" data-src="https://unused.example.org/tiny">
+	    <picture><source media="(max-width: 450px)" data-srcset="//img.example.org/mobile 2x">
+	    <img data-src="cid:abc" data-srcset="javascript:evil 1x, //img.example.org/high 2x"></picture>
+	    <img data-src="javascript:alert(1)" data-srcset="data:image/svg+xml;base64,AAAA 2x">
+	    <button data-src="https://unused.example.org/button">Ignore</button></div>`, "", map[string]*picture{"abc": {Type: "image/png", Data: []byte("sample")}})
+	if v == nil || len(v.Images) != 1 || len(v.remote) != 5 {
+		t.Fatalf("unexpected image set: %+v", v)
+	}
+	for i, name := range []string{"hero", "logo", "main", "mobile", "high"} {
+		if v.remote[i].address != "https://img.example.org/"+name || !strings.Contains(v.HTML, v.remote[i].key) {
+			t.Fatalf("incorrect artwork %d: %v", i, v.remote)
+		}
+	}
+	for _, bad := range []string{"data-src", "data-original", "onload=", "javascript:", ".example.org", "image/svg+xml"} {
+		if strings.Contains(v.HTML, bad) {
+			t.Errorf("unexpected raw attribute or URL %q", bad)
+		}
+	}
+}

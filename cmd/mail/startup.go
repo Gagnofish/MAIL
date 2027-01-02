@@ -91,8 +91,15 @@ func (m *mailbox) firstScreen(box *imap.SelectData) (response, error) {
 	if m.tail == nil {
 		m.cache.keepPage(m.cache.page)
 	}
-	if m.tail != nil && completed(m.tail.task.done) {
-		m.finishTail()
+	if m.tail != nil {
+		// Coalesce envelopes arriving in the same display frame. Sending
+		// all 30 together avoids a second layout on a fast connection.
+		// A slow tail never delays the first rows by more than 5 ms.
+		select {
+		case <-m.tail.task.done:
+			m.finishTail()
+		case <-time.After(min(5*time.Millisecond, headDelay/20)):
+		}
 	}
 	r := m.listResponse(box, total)
 	r.Messages = slices.Clone(m.cache.page.messages)
@@ -448,7 +455,9 @@ func (m *mailbox) aheadFrom(q request, source *mailbox) response {
 	}
 	// Slow transfers get smaller bursts. Leave the click path some bandwidth.
 	width := 4
-	if m.warmDelay > 500*time.Millisecond {
+	if m.warmDelay > 1500*time.Millisecond {
+		width = 1
+	} else if m.warmDelay > 500*time.Millisecond {
 		width = 2
 	}
 	var group []summary

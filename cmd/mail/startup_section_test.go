@@ -19,7 +19,10 @@ func TestFirstSelectivePeek(t *testing.T) {
 			}, func(cmd string) string {
 				switch {
 				case strings.HasPrefix(cmd, "FETCH 56:65 "):
-					return inboxRows(56, 64) + strings.Replace(inboxRows(65, 65), "300000", fmt.Sprint(size+600), 1)
+					// Both neighbors are ordinary prefetch candidates. They
+					// must not get in front of the first selective read.
+					return inboxRows(56, 62) + strings.ReplaceAll(inboxRows(63, 64), "300000", "57420") +
+						strings.Replace(inboxRows(65, 65), "300000", fmt.Sprint(size+600), 1)
 				case strings.HasPrefix(cmd, "FETCH 36:55 "):
 					return inboxRows(36, 55)
 				case strings.HasPrefix(cmd, "UID FETCH 36:64 ") && strings.Contains(cmd, "BODYSTRUCTURE"):

@@ -18,7 +18,7 @@ import (
 // A real IMAP session over an in-memory pipe. The structure contains
 // nested text, an inline CID and a separate file with base64 encoding.
 func TestSelectiveOpen(t *testing.T) {
-	for _, disposition := range []string{"attachment", "inline"} {
+	for _, disposition := range []string{"attachment", "inline", "no disposition", "generic CID", "generic inline"} {
 		t.Run(disposition, func(t *testing.T) { checkSelectiveOpen(t, disposition) })
 	}
 }
@@ -41,8 +41,22 @@ func checkSelectiveOpen(t *testing.T, disposition string) {
 		"2":        encoded,
 	}
 	structure := fmt.Sprintf(`((("TEXT" "HTML" ("CHARSET" "UTF-8") NIL NIL "7BIT" %d 1 NIL NIL NIL NIL)("IMAGE" "GIF" NIL "<pic>" NIL "BASE64" %d NIL ("INLINE" NIL) NIL NIL) "RELATED" NIL NIL NIL NIL)("APPLICATION" "PDF" NIL NIL NIL "BASE64" %d NIL ("ATTACHMENT" ("FILENAME" "report.pdf")) NIL NIL) "MIXED" NIL NIL NIL NIL)`, len(text), len(picture64), len(encoded))
-	fields["2.MIME"] = strings.Replace(fields["2.MIME"], "attachment", disposition, 1)
-	structure = strings.Replace(structure, "ATTACHMENT", strings.ToUpper(disposition), 1)
+	switch disposition {
+	case "no disposition":
+		fields["2.MIME"] = "Content-Type: application/pdf; name=report.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+		structure = strings.Replace(structure, `"PDF" NIL NIL NIL`, `"PDF" ("NAME" "report.pdf") NIL NIL`, 1)
+		structure = strings.Replace(structure, `("ATTACHMENT" ("FILENAME" "report.pdf"))`, "NIL", 1)
+	case "generic CID", "generic inline":
+		fields["2.MIME"] = "Content-ID: <report>\r\n" + strings.Replace(fields["2.MIME"], "application/pdf", "application/octet-stream", 1)
+		structure = strings.Replace(structure, `"PDF" NIL NIL NIL`, `"OCTET-STREAM" NIL "<report>" NIL`, 1)
+		if disposition == "generic inline" {
+			fields["2.MIME"] = strings.Replace(fields["2.MIME"], "attachment", "inline", 1)
+			structure = strings.Replace(structure, "ATTACHMENT", "INLINE", 1)
+		}
+	default:
+		fields["2.MIME"] = strings.Replace(fields["2.MIME"], "attachment", disposition, 1)
+		structure = strings.Replace(structure, "ATTACHMENT", strings.ToUpper(disposition), 1)
+	}
 	var transfers, structures atomic.Int32
 	done := make(chan struct{})
 	go func() {
@@ -182,5 +196,27 @@ func TestAttachmentIndicator(t *testing.T) {
 	tree := &imap.BodyStructureMultiPart{Subtype: "MIXED", Children: []imap.BodyStructure{text, pdf}}
 	if hasAttachment(text) || !hasAttachment(tree) {
 		t.Fatal("multipart indicator")
+	}
+}
+
+func TestAttachmentOrInlineResource(t *testing.T) {
+	for _, name := range []string{"", "image", "cover.png", "sensor.bin", "unknown.ext"} {
+		for _, disposition := range []string{"inline", "attachment", ""} {
+			if fileOnly("application/octet-stream", name, disposition, true) ||
+				fileOnly("image/webp", name, disposition, true) {
+				t.Errorf("discarded a possible inline image %q, %q", name, disposition)
+			}
+			if !fileOnly("application/octet-stream", "report.PDF", disposition, true) {
+				t.Errorf("downloaded an unrelated document %q", disposition)
+			}
+		}
+	}
+	if !fileOnly("application/octet-stream", "backup.bin", "", false) ||
+		!fileOnly("application/octet-stream", "backup.bin", "inline", false) {
+		t.Fatal("an unrelated binary download was included in the display")
+	}
+	if fileOnly("text/plain", "letter.txt", "", false) || fileOnly("text/html", "index.html", "inline", true) ||
+		fileOnly("image/jpeg", "photo.jpg", "", false) {
+		t.Fatal("visible mail content was omitted")
 	}
 }

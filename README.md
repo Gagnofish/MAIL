@@ -2,7 +2,7 @@
 
 **Sign in once. Open your iCloud inbox from an Edge favorite, even after a Windows restart.**
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.4) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.5) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/SHA256SUMS.txt)
 
 ## Why use MAIL when iCloud.com already has Mail?
 
@@ -31,7 +31,7 @@ Download **one EXE** for your PC. Most PCs use `MAIL.exe`. Use `MAIL-arm64.exe` 
 
 From now on, click the favorite to open MAIL, even after a restart. Edge starts the local program on demand. You can delete the downloaded EXE. Keep the installed `%LOCALAPPDATA%\MAIL-iCloud` folder, extension and Developer mode enabled. Edge may remind you about extensions from other sources.
 
-**Language** · Choose the language button on the sign-in page or in the inbox to switch between English and Simplified Chinese. The same download includes both. The choice applies to the interface and leaves message content intact.
+**Language** · Choose the language button on the sign-in page or in the inbox to switch between English and Simplified Chinese. The same download includes both. The choice applies to the interface and leaves message content intact. Switching languages reloads the tab, so the language button is available again when downloads finish.
 
 ## Work with mail
 
@@ -44,9 +44,9 @@ From now on, click the favorite to open MAIL, even after a restart. Edge starts 
 | Write | Compose, reply or forward. Add formatting, drag files into the composer or paste a screenshot. Save a draft before closing the tab. MAIL does not autosave drafts. |
 | Download | Click an attachment, including a named inline photo or document. Use **More** to download a complete message as an `.eml` file when available. |
 
-**Find a download.** Keep the MAIL tab open while the file transfers. You can read other messages and follow progress at the bottom of the inbox. If a transfer fails, choose **Retry**. Once MAIL hands a file to Edge, press **Ctrl+J** and choose **Show in folder** to find it. If Edge blocked the save or you dismissed the prompt, **Save Again** reuses the completed file for up to two minutes.
+**Find a download.** Keep the MAIL tab open while the file transfers. You can read other messages and follow progress at the bottom of the inbox. If a transfer fails, choose **Retry**. Once MAIL hands a file to Edge, press **Ctrl+J** and choose **Show in folder** to find it. If Edge blocked the save or you dismissed the prompt, choose **Save Again** or click the same attachment again. Either action reuses the completed file for up to two minutes while its download entry is open.
 
-**Slow attachments.** When a large attachment starts slowly, the local reader can use up to three read-only connections to download different parts of the file. MAIL keeps extra connections only when they help. A shared network limit still applies. [See the download tests](docs/PERFORMANCE.md).
+**Slow attachments.** MAIL pauses background message previews while you download. For a slow, large attachment, the local reader can split the file across up to three read-only connections. Faster connections take larger chunks. MAIL keeps extra connections only when they help. A shared network limit still applies. [See the download tests](docs/PERFORMANCE.md).
 
 The plain-text view shows up to 384 KiB. If a message is cut short, use **More** to download the original when available. The editor accepts up to 500,000 bytes of UTF-8 text.
 

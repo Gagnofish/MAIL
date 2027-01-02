@@ -33,6 +33,9 @@ func (c *readingCache) keepPage(p summaryPage) {
 	if p.offset >= p.total || len(p.messages) != int(min(pageSize, p.total-p.offset)) || len(p.rows) != len(p.messages) {
 		return
 	}
+	// An in-flight helper belongs to the visible page only. Never
+	// restore an old job after moving to another page and back.
+	p.helperPeek = nil
 	pages := []summaryPage{p}
 	for _, old := range c.pages {
 		if old.offset != p.offset && old.total == p.total && old.next == p.next && time.Now().Before(old.until) && len(pages) < 3 {
@@ -159,13 +162,22 @@ func (m *mailbox) cachedPage(q request) (response, bool) {
 	if err != nil || box.UIDValidity != q.Validity || box.NumMessages != p.total {
 		return response{}, false
 	}
-	m.cache.page = p
-	m.cache.keepPage(p)
+	// A later expansion can publish folders or paperclips after a
+	// foreground PEEK has started. Returning the exact same snapshot
+	// must preserve that job and must not start a second warm batch.
+	visible := m.cache.page.messages
+	same := len(visible) != 0 && len(visible) == len(p.messages) && &visible[0] == &p.messages[0]
+	if !same {
+		m.cache.page = p
+		m.cache.keepPage(p)
+	}
 	r := m.listResponse(box, p.total)
 	r.Messages = slices.Clone(p.messages)
 	r.Cached = true
 	r.Partial = q.Offset == 0 && (len(m.cache.structures) > 0 || m.applyFolders != nil)
-	m.activate(r.Messages, false)
+	if !same {
+		m.activate(r.Messages, false)
+	}
 	return r, true
 }
 

@@ -58,7 +58,7 @@ function initializeLanguage() {
       if (!$("inbox").hidden) {
         // Restart only this tab after a deliberate change. The native web
         // session remains valid. Never interrupt a newly opened editor.
-        if (!$("write").open && !changing && !sending) location.reload();
+        if (!$("write").open && !changing && !sending && !downloading()) location.reload();
         return;
       }
       setInterfaceLanguage(language);
@@ -66,7 +66,7 @@ function initializeLanguage() {
       if (updateState) renderUpdate();
     } catch {
       toast(tr("Unable to save your language. Try again."));
-    } finally {b.disabled=false;}
+    } finally {b.disabled=downloading();}
   };
 }
 
@@ -205,7 +205,7 @@ const checked=new Set();
 let revision = 0, selection = 0, busy = false;
 
 function clearMail() {
-  for (const job of transfers.values()) dismissTransfer(job);
+  for (const job of transfers.values()) dismissTransfer(job,false);
   resetPage();
   resetView();
   clearLayouts();
@@ -634,7 +634,7 @@ function prepareMore(delay=offset+30<pageTotal?265:210,attempt=0) {
       !["inbox","sent","archive"].includes(role()) || navigator.connection?.saveData || attempt>=32) return;
   const version=revision;
   aheadTimer=setTimeout(async()=>{
-    if (version!==revision || document.hidden || !navigator.onLine) return;
+    if (version!==revision || document.hidden || !navigator.onLine || downloading()) return;
     if (!canCheck() || (selectedUID && !active) || selecting) {
       prepareMore(380,attempt+1);
       return;
@@ -655,6 +655,7 @@ function planNext(delay=220,attempt=0,warm=false) {
   if (navigator.connection?.saveData || partialPage || filter || search || fields.since || fields.through || !validity || offset+30>=pageTotal) return;
   const version=revision, stamp=mutation;
   pageTimer=setTimeout(async()=>{
+    if (warm && downloading()) return;
     if (version!==revision || stamp!==mutation || document.hidden || !navigator.onLine) return;
     if (!canCheck() || (selectedUID && !active) || selecting) {
       if (attempt<5) planNext(450,attempt+1,warm);
@@ -673,7 +674,7 @@ let retryHint, hintCycle=0;
 async function hintRows(rows,attempt=0) {
   const cycle=++hintCycle;
   clearTimeout(retryHint);
-  if (!validity || !canCheck() || !rows.length || !navigator.onLine || navigator.connection?.saveData ||
+  if (downloading() || !validity || !canCheck() || !rows.length || !navigator.onLine || navigator.connection?.saveData ||
       selecting || filter || search || fields.since || fields.through || !["inbox","sent","archive"].includes(role())) return;
   const [uid,...uids]=rows.slice(0,5).map(b=>b.mail.uid);
   const version=revision;
@@ -1623,8 +1624,20 @@ function bindPictures(v) {
   const initial=new Set();
   v.nodes = new Map();
   v.backgroundKeys=new Set();
+  v.pictureMedia=new Map();
+  v.deferredPictures=new Set();
+  const queries=new Map();
   const bind = (node,attr,text) => {
     if (!text?.includes(pendingPixel)) return;
+    // Media queries must use the message viewport, not the Edge window.
+    if ((node.localName==="source" || node.localName==="style") && node.media) {
+      if (!queries.has(node.media) && queries.size<64) {
+        const query=doc.defaultView.matchMedia(node.media);
+        query.addEventListener("change",()=>resumePictures(v),{signal:v.abort.signal});
+        queries.set(node.media,query);
+      }
+      if (queries.has(node.media)) v.pictureMedia.set(node,queries.get(node.media));
+    }
     const template = text.replaceAll(pendingPixel,"");
     const apply=()=>{
       let value = resolvePictures(v,template);
@@ -2336,13 +2349,30 @@ const imageReasons = translatedLabels({
   blocked:"Connection blocked to a restricted address",
   missing:"Reopen the message"
 });
+// A mobile-only or dark-mode alternative can be large. Wait until it
+// applies, unless the same asset is used elsewhere in the visible design.
+function pictureApplies(v,id) {
+  if (!v.pictureMedia?.size) return true;
+  const nodes=v.nodes.get(id);
+  if (!nodes?.size) return true;
+  for (const node of nodes) if (v.pictureMedia.get(node)?.matches!==false) return true;
+  return false;
+}
+function resumePictures(v) {
+  if (v!==currentView || v.busy) return;
+  const ready=[...v.deferredPictures].filter(id=>pictureApplies(v,id));
+  if (ready.length) loadPictures(v,ready);
+  else showPictureStatus(v);
+}
 // A failed candidate is not a missing picture if every use has a decoded
 // alternative. Keep failures for other uses (including CSS) and later resizes.
 function missingPictures(v) {
   return [...v.failed.keys()].filter(id=>{
+    if (!pictureApplies(v,id)) return false;
     const nodes=v.nodes?.get(id);
     if (!nodes?.size || v.backgroundKeys.has(id)) return true;
     for (const node of nodes) {
+      if (v.pictureMedia?.get(node)?.matches===false) continue;
       const img=pictureElement(node);
       if (img.localName!=="img" || (!v.browserImages.has(img) &&
           (!img.naturalWidth || !img.currentSrc || img.currentSrc.startsWith(pendingPixel)))) return true;
@@ -2399,7 +2429,15 @@ const pictureWorkers=5;
 async function loadPictures(v,keys) {
   if (v.busy || v !== currentView) return;
   v.busy = true;
-  const queue = [...keys];
+  const queue=[];
+  for (const id of keys) {
+    if (!pictureApplies(v,id)) {
+      v.deferredPictures.add(id);
+      continue;
+    }
+    v.deferredPictures.delete(id);
+    queue.push(id);
+  }
   showPictureStatus(v);
   // Both transports return independent images as soon as they arrive.
   async function worker() {
@@ -2442,10 +2480,11 @@ async function loadPictures(v,keys) {
       }
     }
   }
-  await Promise.all(Array.from({length:Math.min(pictureWorkers,keys.length)},worker));
+  await Promise.all(Array.from({length:Math.min(pictureWorkers,queue.length)},worker));
   v.busy = false;
   if (v===currentView) fitLetter(v);
-  showPictureStatus(v);
+  // A resize or a theme change can happen while this batch is running.
+  resumePictures(v);
 }
 $("retryPictures").onclick = () => {
   const v = currentView;
@@ -3098,13 +3137,26 @@ $("readFolder").onclick=()=>confirmAction(tr("Mark all as read?"),tr("This marks
 // The reader is replaced on every click. File transfers belong to the tab,
 // identified independently of the currently displayed message or folder.
 const transfers=new Map();
+function downloading() {
+  for (const job of transfers.values()) if (job.running) return true;
+  return false;
+}
+// While an explicit transfer owns the bandwidth, avoid speculative bodies.
+// Direct reads, page navigation and mailbox refreshes remain available.
+function resumePreviews() {
+  if (downloading() || $("inbox").hidden || !email) return;
+  visibleHint();
+  prepareMore();
+  planNext();
+}
 function transferID(key,part) {
   return JSON.stringify([key.email,key.folder,key.validity,key.uid,part]);
 }
 function syncDownloadButton(b) {
   const job=transfers.get(b.transferID);
-  b.disabled=!!job?.running;
-  b.textContent=b.disabled ? job.label : b.original;
+  if (b.disabled!==!!job?.running) b.disabled=!!job?.running;
+  const label=b.disabled ? job.label : b.original;
+  if (b.textContent!==label) b.textContent=label;
 }
 function syncDownloadButtons() {
   for (const b of $("downloads").children) syncDownloadButton(b);
@@ -3118,7 +3170,7 @@ function releaseFile(job) {
     job.action.hidden=true;
   }
 }
-function dismissTransfer(job) {
+function dismissTransfer(job,resume=true) {
   job.controller.abort();
   clearTimeout(job.slow);
   clearTimeout(job.timeout);
@@ -3126,6 +3178,10 @@ function dismissTransfer(job) {
   job.row.remove();
   transfers.delete(job.id);
   $("transfers").hidden=!transfers.size;
+  if (job.running && !downloading()) {
+    $("mailLanguage").disabled=false;
+    if (resume) resumePreviews();
+  }
   syncDownloadButtons();
 }
 function trimTransfers() {
@@ -3135,6 +3191,13 @@ function trimTransfers() {
 function downloadFile(key,f) {
   const id=transferID(key,f.part), prior=transfers.get(id);
   if (prior?.running || key.email!==email) return;
+  // A second click on the attachment is the same gesture as Save Again.
+  // Reuse only the completed file for this mailbox generation and part.
+  // Do not renew its lifetime or reuse an export of the whole message.
+  if (prior?.link && key.validity && f.part>0 && prior.filename===f.name) {
+    prior.link.click();
+    return;
+  }
   if (prior) dismissTransfer(prior);
   const row=element("div","","transfer");
   const body=element("div","","transferBody");
@@ -3155,9 +3218,11 @@ function downloadFile(key,f) {
   close.hidden=true;
   body.append(name,status,progress);
   row.append(symbol("download"),body,action,close);
-  const job={id,row,action,controller:new AbortController(),running:true,
+  const job={id,row,action,filename:f.name,controller:new AbortController(),running:true,
     label:tr("Waiting to download ")+f.name};
   transfers.set(id,job);
+  // Changing the interface language reloads the whole tab.
+  $("mailLanguage").disabled=true;
   $("transfers").append(row);
   $("transfers").hidden=false;
   syncDownloadButtons();
@@ -3221,6 +3286,8 @@ function downloadFile(key,f) {
     clearTimeout(job.timeout);
     if (!current()) return;
     job.running=false;
+    $("mailLanguage").disabled=downloading();
+    resumePreviews();
     progress.hidden=true;
     close.hidden=false;
     syncDownloadButtons();
@@ -3750,7 +3817,7 @@ $("keepWriting").onclick=()=>$("closeWrite").close();
 $("discardWrite").onclick=()=>{ $("closeWrite").close(); discardWrite(); };
 $("saveWrite").onclick=()=>{ $("closeWrite").close(); submit(true); };
 window.addEventListener("beforeunload", e => {
-  if (dirty || sending || [...transfers.values()].some(job=>job.running)) {
+  if (dirty || sending || downloading()) {
     e.preventDefault();
     e.returnValue="";
   }

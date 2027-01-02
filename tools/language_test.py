@@ -31,7 +31,7 @@ def check(browser, width):
         if op=="read":
             return r.fulfill(json={"body":"Save Draft\nInbox · 归档","mail":{"to":"test@example.org"},"seen":True})
         if op in ("updateStatus","updateAuto"):
-            return r.fulfill(json={"update":{"current":"1.16.4","auto":True,"managed":True,"state":"limited","retryAt":2100000000}})
+            return r.fulfill(json={"update":{"current":"1.16.5","auto":True,"managed":True,"state":"limited","retryAt":2100000000}})
         return r.fulfill(json={})
     p.route("**/*",route)
     def fits():
@@ -81,7 +81,9 @@ def check(browser, width):
         fits()
         p.click("#discardWrite")
         p.click("#openUpdates")
-        p.wait_for_function('updateState?.state==="limited"')
+        # A background check can already have returned "limited" while
+        # the dialog is still fetching the current status.
+        p.wait_for_function('!updateJob && updateState?.state==="limited"')
         assert ("GitHub 暂时" if zh else "GitHub’s request") in p.inner_text("#updateMessage")
         fits()
         p.click("#finishUpdate")

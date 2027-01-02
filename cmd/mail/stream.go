@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -304,7 +306,23 @@ func (j *attachmentJob) openReader(ctx context.Context, original *mailbox) (*mai
 	return other, nil
 }
 
+// Mark a connection lost before any bytes as resumable only on the IMAP
+// read side. The HTTP writer may also return EOF after accepting bytes.
+var errFileReaderLost = errors.New("attachment reader disconnected")
+
+func readerError(err error) error {
+	var op *net.OpError
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.ErrClosedPipe) || errors.As(err, &op) {
+		return errFileReaderLost
+	}
+	return err
+}
+
 func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offset, size int64) (int64, error) {
+	if completed(m.c.Closed()) {
+		return 0, errFileReaderLost
+	}
 	abort := func() { m.conn.Close() }
 	stop := context.AfterFunc(ctx, abort)
 	defer stop()
@@ -318,7 +336,7 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 	msg := cmd.Next()
 	if msg == nil {
 		if err := cmd.Close(); err != nil {
-			return 0, err
+			return 0, readerError(err)
 		}
 		return 0, errMissing
 	}
@@ -363,7 +381,7 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 					written += int64(n)
 				}
 				if broken {
-					return written, err
+					return written, readerError(err)
 				}
 			}
 		}

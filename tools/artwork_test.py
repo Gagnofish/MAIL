@@ -14,6 +14,7 @@ def setup(p, ref):
     p.evaluate("""head=>{
       let generation=0;
       const pending=new Map();
+      window.requested=key=>pending.has(key);
       const original=api;
       api=(op,q,signal)=>{
         if (op!=="pictures") return original(op,q,signal);
@@ -131,6 +132,33 @@ def check(browser, ref=None):
             wait("key=>!currentView.busy && showing(0,key)", arg=keys[0])
             assert run("$('pictureStatus').hidden")
     print("Checked alternative images, shared background failure and retry")
+
+    # Desktop should fetch only the visible variant and its shared logo.
+    # Change viewport during the first request, then switch back and forth.
+    keys = run("""()=>openImages('<picture><source media="(max-width:500px)" srcset="@0">'+
+                      '<img src="@1"></picture><img src="@2">'+
+                      '<style media="(max-width:500px)">body{background-image:url(@2)}</style>',3)""")
+    assert run("k=>!requested(k[0]) && requested(k[1]) && requested(k[2])", keys)
+    p.set_viewport_size({"width": 390, "height": 830})
+    wait("currentView.frame.contentWindow.matchMedia('(max-width:500px)').matches")
+    run("k=>{deliver(k[1],90,60);deliver(k[2],40,40)}", keys)
+    wait("key=>requested(key)", arg=keys[0])
+    run("key=>deliver(key,120,80)", keys[0])
+    wait("k=>!currentView.busy && showing(0,k[0]) && showing(1,k[2])", arg=keys)
+    for w, chosen in [(1450, 1), (390, 0), (1450, 1)]:
+        p.set_viewport_size({"width": w, "height": 820})
+        wait("key=>showing(0,key)", arg=keys[chosen])
+        assert run("k=>k.every(id=>!requested(id))", keys)
+    keys = run("""()=>openImages('<style media="(max-width:500px)">div{background-image:url(@0)}</style>'+
+                                '<div>Responsive background</div>',1)""")
+    assert run("key=>!requested(key)", keys[0])
+    p.set_viewport_size({"width": 390, "height": 820})
+    wait("key=>requested(key)", arg=keys[0])
+    run("key=>deliver(key)", keys[0])
+    wait("!currentView.busy && !$('pictureStatus').hidden")
+    p.set_viewport_size({"width": 1450, "height": 820})
+    wait("$('pictureStatus').hidden")
+    print("Inactive artwork deferred, shared images and in-flight viewport changes passed")
 
     # Verify actual work, independently of the machine's speed. When the last
     # image arrives it should not require re-styling the first thirty.

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"unicode"
@@ -43,6 +44,21 @@ func filename(name string) string {
 	return short(name, 190)
 }
 
+// Some mailers put a Content-ID on every document and give every
+// attachment the generic binary type. Keep possible artwork, including
+// unknown or missing extensions. Only known document formats opt out.
+func possibleArtwork(typ, name string) bool {
+	if typ != "application/octet-stream" {
+		return strings.HasPrefix(typ, "image/")
+	}
+	switch strings.ToLower(path.Ext(strings.TrimSpace(name))) {
+	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".odt", ".ods", ".odp", ".csv", ".rtf", ".zip", ".rar", ".7z", ".tar", ".gz":
+		return false
+	}
+	return true
+}
+
 // Many scanners and phone clients call PDF documents and photos "inline".
 // Keep the text body and referenced artwork separate from downloadable
 // files. Image formats the browser cannot show still need a download.
@@ -60,7 +76,7 @@ func inlineFilename(typ, name string, linked bool) string {
 	case "image/heic", "image/heif", "image/tiff":
 		fallback = "image." + strings.TrimPrefix(typ, "image/")
 	default:
-		if linked && (strings.HasPrefix(typ, "image/") || typ == "application/octet-stream") {
+		if linked && possibleArtwork(typ, name) {
 			return ""
 		}
 	}
@@ -138,12 +154,14 @@ func parseMail(raw []byte, incomplete bool, q request) response {
 			if (inBody || id != "" || loc != "") && (strings.HasPrefix(ct, "image/") || ((id != "" || loc != "") && strings.HasPrefix(ct, "application/octet-stream"))) {
 				data, readErr := io.ReadAll(io.LimitReader(part.Body, int64(maxInlineImages-imageBytes+1)))
 				consumed = int64(len(data))
-				imageBytes += len(data)
+				// A generic binary document with an unrelated CID must
+				// not spend the image allowance of later visible photos.
 				typ := pictureType(data)
-				if readErr == nil && imageBytes <= maxInlineImages {
+				if readErr == nil && imageBytes+len(data) <= maxInlineImages {
 					pictureSize = consumed
 				}
-				if readErr == nil && typ != "" && imageBytes <= maxInlineImages {
+				if pictureSize > 0 && typ != "" {
+					imageBytes += len(data)
 					p := &picture{Type: typ, Data: data, location: loc}
 					if inBody {
 						body = append(body, bodyPiece{index: i, photo: p})

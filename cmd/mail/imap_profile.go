@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -19,6 +20,30 @@ type imapProfile struct {
 	// A setup request has no generation until save succeeds. app.handle
 	// serializes setups. Concurrent dials for saved accounts never touch this.
 	setupFull atomic.Bool
+	session   atomic.Pointer[imapSession]
+}
+
+// Share one in-memory TLS ticket cache only between readers of the same
+// account generation. The server decides whether to resume. Every socket
+// still performs its own IMAP authentication and mailbox selection.
+type imapSession struct {
+	email   string
+	version int64
+	cache   tls.ClientSessionCache
+}
+
+func (p *imapProfile) tlsConfig(c credential) *tls.Config {
+	cfg := &tls.Config{ServerName: mailHost, MinVersion: tls.VersionTLS12}
+	if c.version == 0 {
+		return cfg
+	}
+	s := p.session.Load()
+	if s == nil || s.version != c.version || s.email != c.email {
+		s = &imapSession{email: c.email, version: c.version, cache: tls.NewLRUClientSessionCache(1)}
+		p.session.Store(s)
+	}
+	cfg.ClientSessionCache = s.cache
+	return cfg
 }
 
 func (p *imapProfile) fullFirst(version int64) bool {
@@ -66,6 +91,7 @@ func (p *imapProfile) save(c credential) error {
 	if err := p.vault.save(c); err != nil {
 		return err
 	}
+	p.session.Store(nil)
 	p.remember(c, full)
 	return nil
 }
@@ -75,6 +101,7 @@ func (p *imapProfile) forget() error {
 	if err := p.vault.forget(); err != nil {
 		return err
 	}
+	p.session.Store(nil)
 	p.remember(credential{}, false)
 	return nil
 }

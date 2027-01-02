@@ -64,9 +64,9 @@ var measureRange = regexp.MustCompile("BODY\\.PEEK\\[2\\]<([0-9]+)\\.([0-9]+)>")
 // bottleneck shared by all connections, such as a slow network uplink.
 var measureLink struct {
 	sync.Mutex
-	next         time.Time
-	active, peak int
-	broken       bool
+	next                   time.Time
+	active, peak, sessions int
+	broken                 bool
 }
 
 func measureAttachment(cmd string, out *strings.Builder, mime string, cut *int) bool {
@@ -109,8 +109,14 @@ func measureAttachment(cmd string, out *strings.Builder, mime string, cut *int) 
 	return true
 }
 
-func writeMeasuredReply(srv net.Conn, data string, rate time.Duration) error {
+func writeMeasuredReply(srv net.Conn, data string, rate time.Duration, session int) error {
 	block := len(data)
+	if kb, _ := strconv.Atoi(os.Getenv("MAIL_INBOX_KIB_S")); kb > 0 && measureFile == "" {
+		// Model a slow mailbox in small writes so the first response of a
+		// multi-message FETCH can be processed before the final response.
+		rate = time.Duration(kb << 10)
+		block = min(block, 4<<10)
+	}
 	var shared time.Duration
 	if measureFile != "" {
 		block = 32 << 10
@@ -126,6 +132,13 @@ func writeMeasuredReply(srv net.Conn, data string, rate time.Duration) error {
 			}()
 			if kb, _ := strconv.Atoi(os.Getenv("MAIL_ATTACHMENT_KIB_S")); kb > 0 {
 				rate = time.Duration(kb << 10)
+			}
+			// Session 1 owns the inbox. The optional file readers come
+			// after the original read-only session. Let them differ.
+			if session == 3 {
+				if kb, _ := strconv.Atoi(os.Getenv("MAIL_SECOND_KIB_S")); kb > 0 {
+					rate = time.Duration(kb << 10)
+				}
 			}
 			if kb, _ := strconv.Atoi(os.Getenv("MAIL_SHARED_KIB_S")); kb > 0 {
 				shared = time.Duration(kb << 10)
@@ -165,6 +178,9 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 	if os.Getenv("MAIL_HIGH_LATENCY") == "1" {
 		delay, rate = 280*time.Millisecond, 1<<20
 	}
+	if ms, err := strconv.Atoi(os.Getenv("MAIL_RTT_MS")); err == nil && ms >= 0 {
+		delay = time.Duration(ms) * time.Millisecond
+	}
 	complex := os.Getenv("MAIL_MIME") == "1"
 	attachment := os.Getenv("MAIL_FILE") == "1" || measureFile != ""
 	fileSize, encoding := 8<<20, "BINARY"
@@ -172,9 +188,6 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 	if measureFile != "" {
 		fileSize, encoding = len(measureFile), "BASE64"
 		fileMIME += "Content-Transfer-Encoding: base64\r\n"
-		if ms, err := strconv.Atoi(os.Getenv("MAIL_RTT_MS")); err == nil && ms >= 0 {
-			delay = time.Duration(ms) * time.Millisecond
-		}
 		if speed, err := strconv.Atoi(os.Getenv("MAIL_RATE_MIB")); err == nil && speed > 0 {
 			rate = time.Duration(speed << 20)
 		}
@@ -190,8 +203,18 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 	if complex {
 		rate = 768 << 10
 	}
+	measureLink.Lock()
+	measureLink.sessions++
+	session := measureLink.sessions
+	measureLink.Unlock()
+	connectionTime := 2 * delay
+	if session >= 3 {
+		if extra, _ := strconv.Atoi(os.Getenv("MAIL_EXTRA_DIAL_MS")); extra > 0 {
+			connectionTime += time.Duration(extra) * time.Millisecond
+		}
+	}
 	select {
-	case <-time.After(2 * delay):
+	case <-time.After(connectionTime):
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -211,7 +234,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 			if r.cut != 0 {
 				r.data = r.data[:r.cut]
 			}
-			if err := writeMeasuredReply(srv, r.data, rate); err != nil || r.cut != 0 {
+			if err := writeMeasuredReply(srv, r.data, rate, session); err != nil || r.cut != 0 {
 				return
 			}
 		}

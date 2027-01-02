@@ -44,6 +44,12 @@ def check(browser, width, language):
     page.wait_for_selector("#downloads button")
     page.evaluate("""() => {
       window.pendingFiles=[];
+      window.hints=[];
+      const priorApi=api;
+      api=(op,...args)=>{
+        if (["hint","ahead"].includes(op)) hints.push(op);
+        return priorApi(op,...args);
+      };
       window.revoked=[];
       const startTimer=window.setTimeout;
       window.transferTimers={};
@@ -90,6 +96,10 @@ def check(browser, width, language):
     page.evaluate("window.elapsed=0; performance.now=()=>elapsed")
     buttons.first.click()
     page.wait_for_function("pendingFiles.length===1")
+    assert page.is_disabled("#mailLanguage")
+    page.evaluate("hints.length=0; nearby(listRows()[1]); prepareMore(0)")
+    page.wait_for_timeout(70)
+    assert page.evaluate("hints") == [], "speculative transfer stole download bandwidth"
     rates = page.evaluate("""async () => {
         const rates=[];
         for (let second=1; second<=44; second++) {
@@ -131,6 +141,8 @@ def check(browser, width, language):
     page.evaluate("pendingFiles[0].error(Error('simulated interruption'))")
     row.get_by_text("重试" if zh else "Retry").wait_for()
     assert not saves and buttons.first.is_enabled()
+    assert page.is_enabled("#mailLanguage")
+    page.wait_for_function("hints.includes('ahead')")
     fits()
     shot("failed")
     row.get_by_text("重试" if zh else "Retry").click()
@@ -144,21 +156,36 @@ def check(browser, width, language):
     assert "Ctrl+J" in row.inner_text() and "Report 2027.pdf" in row.inner_text()
     assert ("在文件夹中显示" if zh else "Show in folder") in row.inner_text()
     assert not page.evaluate(check_leave)
+    assert page.is_enabled("#mailLanguage")
     fits()
     shot("finished")
     with page.expect_download() as second:
         row.get_by_text("再次保存" if zh else "Save Again").click()
     assert second.value.path().read_bytes() == bytes([0, 1, 2, 255])
     assert page.evaluate("pendingFiles.length") == 2
+    # Clicking the original attachment again must reuse the completed file,
+    # even when reopening the message has rebuilt its attachment buttons.
+    if width > 760:
+        page.locator(".openRow").last.click()
+        page.wait_for_function("active?.m.uid===6")
+        page.locator(".openRow").first.click()
+        page.wait_for_selector("#downloads button")
+    with page.expect_download() as repeated:
+        buttons.first.click()
+    assert repeated.value.path().read_bytes() == bytes([0, 1, 2, 255])
+    assert row.count() == 1 and page.evaluate("pendingFiles.length") == 2
     page.evaluate("transferTimers[120000]()")
     assert page.evaluate("revoked.length") == 1 and "Ctrl+J" in row.inner_text()
     assert row.get_by_text("再次保存" if zh else "Save Again").is_hidden()
-    row.locator(".dismiss").click()
-    assert page.is_hidden("#transfers") and page.evaluate("revoked.length") == 1
+    if zh:
+        row.locator(".dismiss").click()
+        assert page.is_hidden("#transfers") and page.evaluate("revoked.length") == 1
+    # Expiry alone (or explicit dismissal) requires a fresh request.
     buttons.first.click()
     page.wait_for_function("pendingFiles.length===3")
     row.get_by_text("取消" if zh else "Cancel").click()
     assert buttons.first.is_enabled() and page.is_hidden("#transfers")
+    assert page.is_enabled("#mailLanguage")
     buttons.last.click()
     page.wait_for_function("pendingFiles.length===4")
     page.evaluate("transferTimers[8000]()")
@@ -173,7 +200,7 @@ def check(browser, width, language):
     page.evaluate("clearMail()")
     assert page.is_hidden("#transfers") and not page.locator(".transfer").count()
     assert not issues, issues
-    assert saves == ["Report 2027.pdf"] * 2, saves
+    assert saves == ["Report 2027.pdf"] * 3, saves
     page.close()
     print(width, language, "speed, progress, interruption, retry, save again, queue, cancellation and cleanup passed")
 

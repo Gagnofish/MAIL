@@ -193,3 +193,39 @@ func TestSupersededBoundsAndFlags(t *testing.T) {
 		t.Fatal("superseded job replaced a more recent entry")
 	}
 }
+
+func TestSlowHintLeavesRoomForDirectClick(t *testing.T) {
+	m := transcript(t, "MOVE", func(cmd string) string {
+		if !strings.HasPrefix(cmd, "UID FETCH 65 ") || !strings.Contains(cmd, "BODY.PEEK[]") {
+			t.Errorf("unexpected background traffic: %s", cmd)
+		}
+		return "# OK done\r\n"
+	})
+	if _, err := m.selectFolder("INBOX", true); err != nil {
+		t.Fatal(err)
+	}
+	m.cache.sizes = map[uint32]int64{65: 56 << 10, 64: 56 << 10, 63: 56 << 10}
+	m.warmDelay = 2 * time.Second
+	m.hint(request{Folder: "INBOX", Validity: 42, UID: 65, UIDs: []uint32{64, 63}})
+	if len(m.warming) != 1 || m.warming[0] != 65 {
+		t.Fatal("slow hint priority lost", m.warming)
+	}
+	m.finish()
+	for _, tc := range []struct {
+		sizes []int64
+		want  int
+	}{
+		{[]int64{10 << 10, 20 << 10, 34 << 10}, 3},
+		{[]int64{10 << 10, 20 << 10, 35 << 10}, 2},
+		{[]int64{189 << 10, 1}, 1},
+		{nil, 0},
+	} {
+		var rows []summary
+		for _, n := range tc.sizes {
+			rows = append(rows, summary{size: n})
+		}
+		if got := len(lightGroup(rows)); got != tc.want {
+			t.Fatalf("size %v warmed %d", tc.sizes, got)
+		}
+	}
+}
