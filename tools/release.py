@@ -98,11 +98,12 @@ def main(tag):
 
 ## What changed
 
-- **New in {version}** · When the first email has a large attachment, MAIL uses the connection speed to give its text a head start over the folder list. This addresses a delay on high-latency networks. The first inbox rows stay available while the folders load.
-- **Also included from 1.16.1** · Open the newest message sooner. For eligible large messages, MAIL can prepare the text without downloading attached files.
-- Turn the page and open its first message faster. Search still runs on iCloud. A server check lets MAIL reuse recent rows and return to the inbox quickly when you clear the search.
-- Read longer English and Chinese messages. The plain-text view now supports up to 384 KiB. The editor checks the UTF-8 size of the message.
-- Keep the background of a centered newsletter on wide screens and around tiny spacer images. Small image sets start loading sooner after you open a message.
+- **Faster attachment downloads.** The local reader can stream a large attachment in one request. Photos already loaded with the message can be saved directly.
+- **Progress stays visible.** Keep the tab open and read another message. The bottom of the inbox shows the file name, progress and transfer speed. Cancel or retry from the same place.
+- **Recovery after a dropped connection.** For eligible attachments, MAIL can reconnect once and resume from the interrupted position. It checks the account, mailbox and message before continuing. A failed transfer stays visible for a retry.
+- **Find your file.** Once Edge receives the file, press **Ctrl+J** and select **Show in folder**. If you dismissed the save prompt, use **Save Again** within two minutes.
+
+The update keeps your original favorite and Windows sign-in. It adds no new extension permissions or on-disk mailbox cache.
 
 [View screenshots and setup instructions]({docs}/README.md) · [Read the performance measurements]({docs}/docs/PERFORMANCE.md)
 

@@ -1,12 +1,20 @@
 # MAIL
 
-Open your iCloud inbox from a Microsoft Edge favorite on Windows 10 or 11. MAIL is an independent email client with an English interface, a Simplified Chinese option, and light and dark themes that follow Windows.
+**Sign in once. Open your iCloud inbox from an Edge favorite, even after a Windows restart.**
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.2) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.2/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.3) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/SHA256SUMS.txt)
+
+## Why use MAIL when iCloud.com already has Mail?
+
+When your web session expires, iCloud.com can ask you to sign in again. MAIL connects directly to iCloud Mail using an Apple app-specific password saved in Windows Credential Manager. **You can sign out of iCloud.com and still open your inbox with one click.**
+
+Edge starts MAIL when you open the favorite. There’s no app to launch first, no startup service and no mailbox cache on disk. Your sign-in works as long as the saved password stays valid and available to your Windows account. You’ll need to reconnect if you sign out of MAIL, delete the saved credential, or lose access because Apple revokes the password.
+
+Windows 10 and 11 · Microsoft Edge · English and Simplified Chinese · Light and dark themes that follow Windows
 
 ![MAIL showing mailboxes, the inbox, and an illustrated newsletter in the reading pane](docs/screenshots/inbox.png)
 
-[Dark mode](docs/screenshots/inbox-dark.png) · [Search](docs/screenshots/search.png) · [Message actions](docs/screenshots/menu.png) · [Multiple selection](docs/screenshots/batch.png) · [Reply with an attachment](docs/screenshots/reply.png)
+[Dark mode](docs/screenshots/inbox-dark.png) · [Search](docs/screenshots/search.png) · [Message actions](docs/screenshots/menu.png) · [Multiple selection](docs/screenshots/batch.png) · [Reply with an attachment](docs/screenshots/reply.png) · [Download progress](docs/screenshots/download.png)
 
 *The screenshots use a fictional account and sample messages.*
 
@@ -34,7 +42,9 @@ From now on, click the favorite to open MAIL, even after a restart. Edge starts 
 | Organize | Drag a message to a mailbox. Use **More** for additional actions, including Archive and Junk. Select several messages with **Ctrl** or **Shift**, or select the current page of up to 30 messages. |
 | Delete | Delete moves mail to Trash. Move it back to the inbox to restore it. Permanent deletion and emptying Trash require confirmation. Changes sync to iCloud. |
 | Write | Compose, reply or forward. Add formatting, drag files into the composer or paste a screenshot. Save a draft before closing the tab. MAIL does not autosave drafts. |
-| Download | Click an attachment, including a named inline photo or document, to save it. Use **More** to download a complete message as an `.eml` file when available. |
+| Download | Click an attachment, including a named inline photo or document. Use **More** to download a complete message as an `.eml` file when available. |
+
+**Find a download.** Keep the MAIL tab open while the file transfers. You can read other messages and follow progress at the bottom of the inbox. If a transfer fails, choose **Retry**. Once MAIL hands a file to Edge, press **Ctrl+J** and choose **Show in folder** to find it. If Edge blocked the save or you dismissed the prompt, **Save Again** reuses the completed file for up to two minutes.
 
 The plain-text view shows up to 384 KiB. If a message is cut short, use **More** to download the original when available. The editor accepts up to 500,000 bytes of UTF-8 text.
 

@@ -243,6 +243,26 @@ dialog p,dialog select{margin-top:15px}
 #downloads button:disabled{opacity:1;font-variant-numeric:tabular-nums;cursor:progress}
 #downloads:not(:empty),#uploads:not(:empty){margin-top:14px}
 #downloads button,#uploads button{display:block;font-size:13px;max-width:95%;background-color:var(--hover);color:var(--accent)}
+#transfers{max-height:min(32dvh,184px);overflow:auto;background:var(--surface);font-size:13px}
+.transfer{display:flex;align-items:center;gap:12px;min-width:0;padding:7px 16px;border-top:1px solid var(--line)}
+.transfer>svg{color:var(--accent);flex:none}
+.transferBody{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px 18px}
+.transferName{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-weight:600}
+.transferStatus{font-variant-numeric:tabular-nums;color:var(--muted);overflow-wrap:anywhere}
+.transfer.failed .transferStatus{color:var(--error)}
+.transfer progress{width:100%;height:4px;grid-column:1/-1;appearance:none;border:0;accent-color:var(--accent)}
+.transfer progress::-webkit-progress-bar{background:var(--line);border-radius:3px;overflow:hidden}
+.transfer progress::-webkit-progress-value{background:var(--accent)}
+.transfer button{color:var(--accent);font-weight:500;flex:none}
+.transfer .dismiss{color:var(--muted);width:32px;font-size:15px}
+@media(max-width:760px){
+  .transfer{gap:4px;padding:7px 8px}
+  .transfer>svg{display:none}
+  .transferBody{grid-template-columns:minmax(0,1fr);row-gap:2px}
+  .transferStatus{font-size:12px}
+  .transfer button{padding-inline:6px}
+}
+@media print{#transfers{display:none}}
 #uploads button{display:inline-flex;min-height:30px;gap:8px}
 #uploads .fileName{overflow:hidden;text-overflow:ellipsis;min-width:0}
 #uploads .bytes,#fileSize{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}

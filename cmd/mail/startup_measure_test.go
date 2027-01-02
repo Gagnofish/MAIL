@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,8 +23,57 @@ func TestTimingTab(t *testing.T) {
 	if os.Getenv("MAIL_TIMING") != "1" {
 		t.Skip("run via tools/startup_test.py")
 	}
+	if size, _ := strconv.Atoi(os.Getenv("MAIL_DOWNLOAD_KIB")); size >= 256 && size <= 14*1024 {
+		payload := make([]byte, size<<10)
+		for i := range payload {
+			payload[i] = byte(i)
+		}
+		b64 := base64.StdEncoding.EncodeToString(payload)
+		var wire strings.Builder
+		for len(b64) > 76 {
+			wire.WriteString(b64[:76])
+			wire.WriteString("\r\n")
+			b64 = b64[76:]
+		}
+		wire.WriteString(b64)
+		measureFile = wire.String()
+	}
 	a := &app{vault: &testVault{c: credential{testAddress, dummy, 1}}, connect: timingConnect}
+	if os.Getenv("MAIL_PRIMARY_ONLY") == "1" {
+		// Model a provider that has previously refused an extra reader.
+		a.account, a.version = testAddress, 1
+		a.reads.retry = time.Now().Add(time.Hour)
+	}
 	native(a, os.Stdin, os.Stdout)
+}
+
+// Only the explicit download benchmark can supply file bytes. The ordinary
+// startup benchmark still fails on any attempt to retrieve the attachment.
+var measureFile string
+
+var measureRange = regexp.MustCompile("BODY\\.PEEK\\[2\\]<([0-9]+)\\.([0-9]+)>")
+
+func measureAttachment(cmd string, out *strings.Builder, mime string) bool {
+	matches := measureRange.FindAllStringSubmatch(cmd, -1)
+	if len(measureFile) == 0 || len(matches) == 0 {
+		return false
+	}
+	if strings.Contains(cmd, "BODY.PEEK[2.MIME]") {
+		fmt.Fprintf(out, " BODY[2.MIME]<0> {%d}\r\n%s", len(mime), mime)
+	}
+	for _, match := range matches {
+		start, _ := strconv.Atoi(match[1])
+		count, _ := strconv.Atoi(match[2])
+		if start < 0 || count <= 0 || start > len(measureFile)-count {
+			return false
+		}
+		fmt.Fprintf(out, " BODY[2]<%d> {%d}\r\n%s", start, count, measureFile[start:start+count])
+		if split, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_WIRE")); start == 0 && split > 0 && split < count {
+			count = split
+		}
+		fmt.Fprintln(os.Stderr, "attachment", start, count)
+	}
+	return true
 }
 
 func timingConnect(ctx context.Context, _ credential) (inbox, error) {
@@ -33,7 +83,20 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 		delay, rate = 280*time.Millisecond, 1<<20
 	}
 	complex := os.Getenv("MAIL_MIME") == "1"
-	attachment := os.Getenv("MAIL_FILE") == "1"
+	attachment := os.Getenv("MAIL_FILE") == "1" || measureFile != ""
+	fileSize, encoding := 8<<20, "BINARY"
+	fileMIME := "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=example.pdf\r\n"
+	if measureFile != "" {
+		fileSize, encoding = len(measureFile), "BASE64"
+		fileMIME += "Content-Transfer-Encoding: base64\r\n"
+		if ms, err := strconv.Atoi(os.Getenv("MAIL_RTT_MS")); err == nil && ms >= 0 {
+			delay = time.Duration(ms) * time.Millisecond
+		}
+		if speed, err := strconv.Atoi(os.Getenv("MAIL_RATE_MIB")); err == nil && speed > 0 {
+			rate = time.Duration(speed << 20)
+		}
+	}
+	fileMIME += "\r\n"
 	var medium string
 	if os.Getenv("MAIL_MEDIUM") == "1" {
 		// The wire message exceeds the usual warm limit. Its decoded text
@@ -50,7 +113,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 		return nil, ctx.Err()
 	}
 	client, srv := net.Pipe()
-	srv.SetDeadline(time.Now().Add(25 * time.Second))
+	srv.SetDeadline(time.Now().Add(20 * time.Minute))
 	type response struct {
 		at   time.Time
 		data string
@@ -61,8 +124,33 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 		fmt.Fprint(srv, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
 		for r := range queue {
 			time.Sleep(time.Until(r.at))
-			time.Sleep(time.Duration(len(r.data)) * time.Second / rate)
-			if _, err := io.WriteString(srv, r.data); err != nil {
+			throughput := rate
+			disconnect := false
+			if measureFile != "" && strings.Contains(r.data, " BODY[2]<") {
+				if kb, _ := strconv.Atoi(os.Getenv("MAIL_ATTACHMENT_KIB_S")); kb > 0 {
+					throughput = time.Duration(kb << 10)
+				}
+				if split, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_WIRE")); split > 0 &&
+					strings.Contains(r.data, " BODY[2]<0>") && split < len(measureFile) {
+					if start := strings.Index(r.data, "}\r\n"+measureFile[:76]); start >= 0 && start+3+split < len(r.data) {
+						r.data = r.data[:start+3+split]
+						disconnect = true
+					}
+				}
+			}
+			start := time.Now()
+			for i := 0; i < len(r.data); {
+				end := len(r.data)
+				if measureFile != "" {
+					end = min(end, i+(32<<10))
+				}
+				time.Sleep(time.Until(start.Add(time.Duration(end) * time.Second / throughput)))
+				if _, err := io.WriteString(srv, r.data[i:end]); err != nil {
+					return
+				}
+				i = end
+			}
+			if disconnect {
 				return
 			}
 		}
@@ -141,7 +229,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 						if strings.Contains(cmd, "RFC822.SIZE") {
 							size := len(body)
 							if large {
-								size = 8<<20 + 500
+								size = fileSize + 500
 							} else if files {
 								size = 13 << 20
 							}
@@ -152,13 +240,17 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 						}
 						const note = "Message with attachment"
 						if large && strings.Contains(cmd, "BODYSTRUCTURE") {
-							fmt.Fprintf(&out, ` BODYSTRUCTURE (("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 1 NIL NIL NIL NIL)("APPLICATION" "PDF" NIL NIL NIL "BINARY" %d NIL ("ATTACHMENT" NIL) NIL NIL) "MIXED" NIL NIL NIL NIL)`, len(note), 8<<20)
+							fmt.Fprintf(&out, ` BODYSTRUCTURE (("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 1 NIL NIL NIL NIL)("APPLICATION" "PDF" NIL NIL NIL %q %d NIL ("ATTACHMENT" NIL) NIL NIL) "MIXED" NIL NIL NIL NIL)`, len(note), encoding, fileSize)
 						} else if files && strings.Contains(cmd, "BODYSTRUCTURE") {
 							fmt.Fprint(&out, " BODYSTRUCTURE ", tree.String())
 						} else if strings.Contains(cmd, "BODYSTRUCTURE") {
 							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(body))
 						}
 						if large && strings.Contains(cmd, "BODY.PEEK[") {
+							if strings.Contains(cmd, "BODY.PEEK[2]") && measureAttachment(cmd, &out, fileMIME) {
+								fmt.Fprint(&out, ")\r\n")
+								continue
+							}
 							if strings.Contains(cmd, "BODY.PEEK[]") || strings.Contains(cmd, "BODY.PEEK[2]") {
 								fmt.Fprintln(os.Stderr, "unexpected large file download")
 								return
@@ -167,7 +259,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 								{"HEADER", "From: Sender <sender@example.org>\r\n\r\n"},
 								{"1.MIME", "Content-Type: text/plain; charset=utf-8\r\n\r\n"},
 								{"1", note},
-								{"2.MIME", "Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=example.pdf\r\n\r\n"},
+								{"2.MIME", fileMIME},
 							} {
 								fmt.Fprintf(&out, " BODY[%s]<0> {%d}\r\n%s", part.name, len(part.value), part.value)
 							}

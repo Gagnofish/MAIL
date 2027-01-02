@@ -31,7 +31,7 @@ def check(browser, width):
         if op=="read":
             return r.fulfill(json={"body":"Save Draft\nInbox · 归档","mail":{"to":"test@example.org"},"seen":True})
         if op in ("updateStatus","updateAuto"):
-            return r.fulfill(json={"update":{"current":"1.16.2","auto":True,"managed":True,"state":"limited","retryAt":2100000000}})
+            return r.fulfill(json={"update":{"current":"1.16.3","auto":True,"managed":True,"state":"limited","retryAt":2100000000}})
         return r.fulfill(json={})
     p.route("**/*",route)
     def fits():

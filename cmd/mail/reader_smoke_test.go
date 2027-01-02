@@ -34,6 +34,20 @@ type readerFixture struct{}
 func (readerFixture) close() {}
 func (readerFixture) query(q request) (response, error) {
 	samples := paperSamples()
+	const sampleFile = "MAIL-example.txt"
+	const sampleSize = 8 << 20
+	if q.Op == "download" {
+		if q.UID != uint32(len(samples)+2) || q.Part != sectionOffset+2 || q.Validity != 3 || q.target == nil {
+			return fail("missing"), nil
+		}
+		job := attachmentJob{email: testAddress, generation: 1, vault: &testVault{credential{testAddress, dummy, 1}},
+			part: sectionPart{size: sampleSize, deferFile: true, encoding: "binary"}}
+		data := bytes.Repeat([]byte("MAIL_OK\n"), sampleSize/8)
+		if err := job.write(context.Background(), q.target, sampleFile, bytes.NewReader(data)); err != nil {
+			return fail("attachment"), nil
+		}
+		return response{}, nil
+	}
 	if q.Op == "read" {
 		if q.UID >= 2 && int(q.UID)-2 < len(samples) {
 			return response{Seen: true, Body: "Example", View: renderMail(samples[q.UID-2], "", nil)}, nil
@@ -49,7 +63,8 @@ func (readerFixture) query(q request) (response, error) {
 				return response{}, err
 			}
 			view := renderMail(`<h2>Inline sample</h2><img width="240" src="cid:photo">`, "", map[string]*picture{"photo": {Type: "image/png", Data: data.Bytes()}})
-			return response{Seen: true, Body: "Inline sample", View: view}, nil
+			files := []file{{Name: sampleFile, Size: sampleSize, Part: sectionOffset + 2}}
+			return response{Seen: true, Body: "Inline sample", View: view, Mail: &details{Files: files}}, nil
 		}
 		return response{Seen: true, Body: "Sample mail", View: renderMail(`<style>@font-face{src:url('https://example.org/font')}</style>
         <p>Sample mail</p>

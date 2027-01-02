@@ -79,6 +79,18 @@ async function checkReading(p) {
   assert.ok(Math.abs(bounds.width/bounds.height-1.6)<0.02);
   assert.equal(await p.locator("#pictureStatus").isVisible(),false);
   console.log("Keyboard range selection and authenticated inline image transfer passed.");
+  const [download,stream]=await Promise.all([
+    p.waitForEvent("download"),
+    p.waitForResponse(r=>r.url().endsWith("/api") && r.headers()["content-type"]==="application/octet-stream"),
+    p.locator("#downloads button").click()
+  ]);
+  assert.equal(stream.request().method(),"POST");
+  assert.match(stream.headers()["cache-control"],/no-store/);
+  assert.equal(download.suggestedFilename(),"MAIL-example.txt");
+  assert.ok(fs.readFileSync(await download.path()).equals(Buffer.alloc(8<<20,"MAIL_OK\n")));
+  assert.match(await p.locator("#transfers").innerText(),/Ctrl\+J/);
+  await download.delete();
+  console.log("Edge received the complete 8 MiB attachment with the expected filename.");
 }
 
 async function check(legacy) {
@@ -91,7 +103,7 @@ async function check(legacy) {
     fs.writeFileSync(manifest,JSON.stringify({...JSON.parse(installed),version:"1.10.0"}));
   }
   const context = await chromium.launchPersistentContext(join(base,legacy?"old-profile":"profile"),{
-    channel:"msedge", headless:true, ignoreDefaultArgs:["--disable-extensions"],
+    channel:"msedge", headless:true, acceptDownloads:true, ignoreDefaultArgs:["--disable-extensions"],
     args:["--disable-extensions-except="+extension+","+probe,"--load-extension="+extension+","+probe]
   });
   try {

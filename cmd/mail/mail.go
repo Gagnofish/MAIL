@@ -106,6 +106,13 @@ func (m *mailbox) query(q request) (response, error) {
 	if q.Folder == "" {
 		q.Folder = "INBOX"
 	}
+	if q.Op == "download" && q.Ticket == "" && q.Offset == 0 && m.selected(q) {
+		b := m.cache.find(q.UID)
+		if index, ok := b.fileIndex(q.Part); ok {
+			m.stopDownload()
+			return m.downloadBytes(q, b.raw, index)
+		}
+	}
 	if q.Op == "read" && q.Validity != 0 && m.cache.validity == q.Validity && m.cache.folder == q.Folder && m.c.Mailbox() != nil {
 		if m.readyToRead(q.UID) {
 			return m.read(q, m.cache.readOnly)

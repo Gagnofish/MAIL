@@ -59,6 +59,12 @@ func (r *readerState) ready(m *mailbox) *mailbox {
 // MAIL. A slow, refused or disconnected helper cannot stall the main inbox.
 func (a *app) startSpare(m *mailbox, c credential) <-chan struct{} {
 	r := &a.reads
+	if r.file != nil && r.file.spare != nil {
+		if completed(r.file.done) {
+			return nil
+		}
+		return r.file.done
+	}
 	if a.connect == nil || time.Now().Before(r.retry) || !m.cacheableFolder(m.cache.folder) || m.cache.validity == 0 {
 		return nil
 	}

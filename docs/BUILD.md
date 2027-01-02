@@ -31,7 +31,7 @@ The EXE embeds the files from [edge](../cmd/mail/edge). The resource generator a
 | Inbox and mailboxes | [startup.go](../cmd/mail/startup.go), [polling.go](../cmd/mail/polling.go), [mail.go](../cmd/mail/mail.go), [folders.go](../cmd/mail/folders.go) |
 | Message selection and MIME | [priority.go](../cmd/mail/priority.go), [reading.go](../cmd/mail/reading.go), [sections.go](../cmd/mail/sections.go), [parse.go](../cmd/mail/parse.go) |
 | HTML, CSS and images | [render.go](../cmd/mail/render.go), [render_css.go](../cmd/mail/render_css.go), [pictures.go](../cmd/mail/pictures.go) |
-| Compose, send and download | [formatting.go](../cmd/mail/formatting.go), [send.go](../cmd/mail/send.go), [upload.go](../cmd/mail/upload.go), [download.go](../cmd/mail/download.go) |
+| Compose, send and download | [formatting.go](../cmd/mail/formatting.go), [send.go](../cmd/mail/send.go), [upload.go](../cmd/mail/upload.go), [download.go](../cmd/mail/download.go), [stream.go](../cmd/mail/stream.go) |
 | Distribution | [release.go](../cmd/mail/release.go), [update.go](../cmd/mail/update.go), [release.py](../tools/release.py) |
 
 **Compatibility.** Existing updaters check the extension file list and manifest against the installed version. Keep the public key, allowed origin, permissions, filenames and default action metadata stable. The worker localizes the action title at runtime. English labels and the Simplified Chinese dictionary share the existing script so older installations can accept the update. The language selector must never translate sender content or change addresses.
@@ -60,9 +60,9 @@ for test in tools/*_test.py; do
 done
 ```
 
-The browser suite uses generated messages and intercepted local requests. It covers language switching, draft editing, searches, selection, mailbox changes, last-click priority, attachment handling, translation, responsive artwork, theme changes and background colors. The [timing tests](PERFORMANCE.md) require separate instrumented binaries.
+The browser suite uses generated messages and intercepted local requests. It covers language switching, draft editing, searches, selection, mailbox changes, last-click priority, attachment handling, translation, responsive artwork, theme changes and background colors. The [download tests](../tools/download_test.py) cover cancellation, waiting, retries, saving again and clearing files at sign-out in both languages. [Stream tests](../cmd/mail/stream_test.go) cover interruption, connection reuse, changed accounts and folders, and incomplete server responses. The [timing tests](PERFORMANCE.md) require separate instrumented binaries.
 
-The [Windows smoke test](../tools/check-first-run.ps1) is restricted to a disposable GitHub-hosted Windows account. It installs MAIL, checks the clipboard and native host, and runs Edge with a synthetic mailbox and a test translation extension. It does not sign in to iCloud or deliver mail.
+The [Windows smoke test](../tools/check-first-run.ps1) is restricted to a disposable GitHub-hosted Windows account. It installs MAIL, checks the clipboard and native host, and runs Edge with a synthetic mailbox and a test translation extension. It checks that Edge receives the expected file name and every byte of an 8 MiB sample attachment. It does not sign in to iCloud or deliver mail.
 
 ## Release builds
 

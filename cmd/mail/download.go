@@ -49,6 +49,27 @@ func legacyDownload(f file, r io.Reader) response {
 	return response{File: &f}
 }
 
+// A selective display can contain complete inline photos alongside
+// deferred documents. Only the latter need another trip to iCloud.
+// Never use a synthesized display as an original .eml.
+func (b *cachedLetter) fileIndex(part int) (int, bool) {
+	if b == nil || len(b.raw) == 0 {
+		return 0, false
+	}
+	if len(b.parts) == 0 {
+		return part, part >= 0 && part <= sectionOffset
+	}
+	i := part - sectionOffset
+	return i, i > 0 && i <= len(b.parts) && !b.parts[i-1].deferFile && b.parts[i-1].size > 0
+}
+
+func (m *mailbox) downloadBytes(q request, data []byte, index int) (response, error) {
+	raw := bytes.NewReader(data)
+	return m.openDownload(q, raw, index, func() int {
+		return int((raw.Size() - int64(raw.Len())) * 100 / max(1, raw.Size()))
+	})
+}
+
 func (m *mailbox) openDownload(q request, src io.Reader, index int, progress func() int) (response, error) {
 	// Part zero is an explicit download of the original complete RFC 822
 	// message. Section-only or clipped reads are never used as originals.

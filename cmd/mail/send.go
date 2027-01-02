@@ -267,7 +267,7 @@ func (a *app) submitWith(ctx context.Context, c credential, q request, send func
 	if m, ok := a.box.(*mailbox); ok && m.saveCopy(msg, draft) {
 		return response{}
 	}
-	a.disconnect()
+	a.dropMailbox()
 	if draft {
 		return fail("draft")
 	}

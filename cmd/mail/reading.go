@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"net"
 	"runtime"
 	"slices"
@@ -184,9 +183,18 @@ type imapTask struct {
 }
 
 func (m *mailbox) background(fn func() error) *imapTask {
+	return m.backgroundAfter(nil, fn)
+}
+
+func (m *mailbox) backgroundAfter(prior *imapTask, fn func() error) *imapTask {
 	task := &imapTask{done: make(chan struct{})}
 
 	go func() {
+		// The previous operation has its own deadline. A pending Seen
+		// receipt must not time out a still-progressing attachment.
+		if prior != nil {
+			<-prior.done
+		}
 		stop := time.AfterFunc(timeout, func() { m.conn.Close() })
 		defer stop.Stop()
 		start := time.Now()
@@ -521,10 +529,7 @@ func (m *mailbox) read(q request, readOnly bool) (response, error) {
 		if clipped {
 			return fail("incomplete"), nil
 		}
-		raw := bytes.NewReader(b.raw)
-		return m.openDownload(q, raw, q.Part, func() int {
-			return int((raw.Size() - int64(raw.Len())) * 100 / max(1, raw.Size()))
-		})
+		return m.downloadBytes(q, b.raw, q.Part)
 	}
 	return m.present(b, q, clipped, readOnly), nil
 }
@@ -618,10 +623,7 @@ func (m *mailbox) present(b *cachedLetter, q request, clipped, readOnly bool) re
 		return m.c.Store(imap.UIDSetNum(imap.UID(q.UID)), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil)
 	}
 	if pending != nil {
-		r.syncSeen = m.background(func() error {
-			<-pending.done
-			return setSeen().Close()
-		})
+		r.syncSeen = m.backgroundAfter(pending, func() error { return setSeen().Close() })
 	} else {
 		r.syncSeen = m.background(setSeen().Close)
 	}

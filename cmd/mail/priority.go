@@ -84,6 +84,7 @@ type readerState struct {
 	stop  chan struct{}
 	other *readSpare
 	retry time.Time
+	file  *attachmentJob
 }
 
 func (r *readerState) interrupt() {
@@ -100,11 +101,6 @@ func (r *readerState) begin(pick uint64) bool {
 	r.pick = pick
 	r.stop = make(chan struct{})
 	return true
-}
-func (r *readerState) reset() {
-	r.interrupt()
-	r.release()
-	*r = readerState{}
 }
 
 func (m *mailbox) drainWarm() {

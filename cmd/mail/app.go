@@ -13,6 +13,9 @@ import (
 
 // Only setup accepts a fresh app password. All server endpoints are fixed locally.
 type request struct {
+	// Set only by the authenticated loopback handler. A JSON request
+	// cannot supply a writer or opt the native pipe into binary mode.
+	target      *fileTarget
 	Language    string       `json:"language,omitempty"`
 	Reset       bool         `json:"reset,omitempty"`
 	Pick        uint64       `json:"pick,omitempty"`
@@ -151,13 +154,27 @@ var (
 )
 
 func (a *app) disconnect() {
-	a.reads.reset()
+	if file := a.reads.file; file != nil {
+		file.cancel()
+		a.reads.file = nil
+	}
+	a.dropMailbox()
+}
+
+// Losing the inbox connection is different from signing out. A file may
+// already be continuing on its own authenticated read-only connection.
+func (a *app) dropMailbox() {
+	a.reads.interrupt()
+	a.reads.release()
+	a.reads = readerState{file: a.reads.file}
 	a.dropUpload()
 	if a.box != nil {
 		a.box.close()
 	}
 	a.box = nil
-	a.account = ""
+	if a.reads.file == nil {
+		a.account = ""
+	}
 	a.seenTasks = nil
 	a.cache = nil
 	a.stopPictures()
@@ -367,6 +384,18 @@ func (a *app) handle(ctx context.Context, q request) response {
 		a.reads.uid = q.UID
 		a.stopPictures()
 	}
+	if q.target != nil && q.Op == "download" && q.Chunked && q.Ticket == "" && q.Offset == 0 {
+		if m, ok := a.box.(*mailbox); ok && m.selected(q) {
+			if result, handled := a.streamAttachment(ctx, m, c, q); handled {
+				return result
+			}
+		}
+	}
+	if file := a.reads.file; q.Op == "list" && q.Background && file != nil && file.spare == nil {
+		// Never enqueue a periodic full refresh behind a long literal.
+		// The page will run it when the download queue becomes idle.
+		return response{Warning: "downloading"}
+	}
 	// Explicit navigation supersedes an unfinished open. An in-place
 	// refresh or flag edit on another row does not change the selection.
 	changedFolder := a.reads.other != nil && a.reads.other.folder != q.Folder
@@ -429,15 +458,20 @@ func (a *app) handle(ctx context.Context, q request) response {
 					delete(a.seenTasks, a.receipt-64)
 				}
 			}
-			if q.Op == "read" && r.View != nil {
-				a.openPictures(q, r.View)
+			if q.Op == "read" {
+				if r.View != nil {
+					a.openPictures(q, r.View)
+				}
+				if q.Pick != 0 && r.Mail != nil {
+					a.prepareFileReader(c, r.Mail.Files)
+				}
 			}
 			return r
 		}
 		if errors.Is(err, errMissing) {
 			return fail("missing")
 		}
-		a.disconnect()
+		a.dropMailbox()
 		if !reused || ctx.Err() != nil {
 			return mailFailure(err)
 		}

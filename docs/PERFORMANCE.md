@@ -1,6 +1,52 @@
-# Reading performance
+# Reading and download performance
 
 [MAIL](../README.md) starts a new iCloud connection when you open an Edge favorite. It does not keep an on-disk mailbox cache. A cold start still includes connection setup, authentication, mailbox selection and the first message list.
+
+## Attachment downloads in 1.16.3
+
+For a large attachment that iCloud lists separately from the message body, the local reader can now request the entire MIME part once. MAIL decodes the data as it arrives. Edge receives binary data through the existing authenticated local connection. In the 8 MiB example below, the number of IMAP file requests fell from 11 to 1 and the number of browser download requests fell from 22 to 1. The amount of data transferred from the mail server stayed the same.
+
+We alternated five runs per version in Chromium on Linux using a local IMAP simulator. Each run opened a generated message, started the download and selected another message 60 ms later. The test checked the saved file byte for byte. These are median times in milliseconds. Live iCloud, Windows and individual network routes may produce different results.
+
+| Simulated network and action | 1.16.2 | 1.16.3 |
+| --- | ---: | ---: |
+| 120 ms round trip, 4 MiB/s · first visible progress | 518 | 168 |
+| Same connection · display the next message | 430 | 40 |
+| Same connection · save the 8 MiB file | 5,448 | 3,099 |
+| 220 ms round trip, 16 MiB/s · first visible progress | 525 | 568 |
+| Same connection · display the next message | 463 | 26 |
+| Same connection · save the 8 MiB file | 6,645 | 1,416 |
+
+The first case waited 1.8 seconds between opening the message and clicking the file. The second clicked immediately. A read-only connection that is still signing in can delay the first progress update. MAIL waits up to one second for that connection so the inbox can remain available during the transfer. If only the main connection is available, a background inbox refresh waits for the download.
+
+The fast path covers eligible deferred parts up to 20 MiB on the wire. A server that rejects the request before any data reaches Edge can fall back to the original smaller requests. The extension-only reader, portable mode, original message downloads and forwarding still use the existing transfer protocol.
+
+If the connection drops partway through a file, MAIL can retry once from the last received wire byte. It rechecks the account, mailbox generation, message UID and part offset before continuing with the same MIME decoder. Edge only receives a completed file after a successful server response. Closing the tab ends the transfer. The browser controls the final save location.
+
+### Reproduce the download comparison
+
+Run these commands from a 1.16.3 checkout with the [browser test dependencies](BUILD.md#local-checks). Both builds use the same generated file and IMAP simulator. The measurement code runs only in a test binary built with the `measure` tag.
+
+```bash
+base=$(mktemp -d)
+mkdir "$base/old"
+git archive v1.16.2 | tar -x -C "$base/old"
+cp cmd/mail/startup_measure_test.go "$base/old/cmd/mail/"
+(cd "$base/old" && go test -c -tags measure -buildvcs=false -o "$base/before" ./cmd/mail)
+go test -c -tags measure -buildvcs=false -o "$base/after" ./cmd/mail
+MAIL_DOWNLOAD_SWITCH=1 TRIALS=5 python3 -B tools/download_timing.py "$base/before" "$base/after"
+MAIL_RTT_MS=220 MAIL_RATE_MIB=16 MAIL_DOWNLOAD_WAIT=0 MAIL_DOWNLOAD_SWITCH=1 TRIALS=5 \
+  python3 -B tools/download_timing.py "$base/before" "$base/after"
+```
+
+To test a slow download with an interruption, use one of the following commands. The first switches folders, the second forces the main connection and refreshes the inbox during recovery. Each takes more than ten minutes. The test checks that the resumed request starts at the interruption point.
+
+```bash
+TRIALS=1 MAIL_DOWNLOAD_WAIT=0 MAIL_DOWNLOAD_SWITCH=folder MAIL_ATTACHMENT_KIB_S=12 MAIL_BREAK_WIRE=7077833 \
+  python3 -B tools/download_timing.py "$base/after"
+TRIALS=1 MAIL_DOWNLOAD_WAIT=0 MAIL_DOWNLOAD_SWITCH=1 MAIL_PRIMARY_ONLY=1 MAIL_DOWNLOAD_REFRESH=1 \
+  MAIL_ATTACHMENT_KIB_S=16 MAIL_BREAK_WIRE=5912371 python3 -B tools/download_timing.py "$base/after"
+```
 
 ## High-latency connections in 1.16.2
 

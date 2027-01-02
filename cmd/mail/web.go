@@ -87,7 +87,19 @@ func (p *localPage) serveTabAPI(w http.ResponseWriter, r *http.Request, data []b
 	case "state":
 		p.tab.leaving.Store(0)
 	}
+	if q.Op == "download" && q.Chunked && q.Ticket == "" && q.Offset == 0 &&
+		r.Header.Get("Accept") == "application/octet-stream, application/json" {
+		q.target = &fileTarget{w: w}
+	}
 	resp := p.a.handle(r.Context(), q)
+	if q.target != nil && q.target.started {
+		if resp.Error != "" {
+			// Do not terminate the chunked response successfully on a late
+			// IMAP, decoder, account or network error. Edge rejects the read.
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
 	// Only the normal authenticated POST may request picture bytes. No
 	// image URLs, extra listeners, address parameters or GET access.
 	if q.Op == "pictures" && len(q.Keys) == 1 && r.Header.Get("Accept") == "image/*, application/json" && resp.Error == "" {

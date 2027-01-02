@@ -136,19 +136,24 @@ function nativeMessage(data) {
   });
 }
 
-async function api(op, data = {}, signal) {
+async function api(op, data = {}, signal, fileProgress) {
   const req = {op, ...data};
   if (extension) return nativeMessage(req);
   if (!token) throw new Error("offline");
   const picture=webReader && op==="pictures" && data.keys?.length===1;
+  const binary=webReader && op==="download" && fileProgress && !data.ticket;
   const headers={"Content-Type":"application/json","X-Mail-Session":token};
   if (picture) headers.Accept="image/*, application/json";
+  if (binary) headers.Accept="application/octet-stream, application/json";
   const resp = await fetch("/api", {
     method:"POST", credentials:"omit", cache:"no-store", redirect:"error",
     headers,
     signal, keepalive:op==="leave", body:JSON.stringify(req)
   });
   if (!resp.ok) throw new Error("offline");
+  if (binary && resp.headers.get("Content-Type")==="application/octet-stream") {
+    return {complete:await readFileStream(resp,fileProgress,signal)};
+  }
   if (picture) {
     const type=resp.headers.get("Content-Type");
     if (/^image\/(?:png|gif|jpeg|webp|avif|bmp|x-icon)$/.test(type)) {
@@ -200,6 +205,7 @@ const checked=new Set();
 let revision = 0, selection = 0, busy = false;
 
 function clearMail() {
+  for (const job of transfers.values()) dismissTransfer(job);
   resetPage();
   resetView();
   clearLayouts();
@@ -2680,22 +2686,10 @@ async function read(m, button) {
       const label="↓ "+f.name+(size?"　"+size:"");
       const b = element("button",label);
       b.title = tr("Download ") + f.name;
-      b.onclick = async () => {
-        b.disabled = true;
-        try {
-          b.textContent = tr("Waiting to download ")+f.name;
-          const file = await fetchFile(key,f.part,p=>{
-            b.textContent = "↓ "+p+"%　"+f.name;
-          });
-          const url = URL.createObjectURL(file);
-          const link = document.createElement("a");
-          link.download = file.name;
-          link.href = url;
-          link.click();
-          setTimeout(() => URL.revokeObjectURL(url),30000);
-        } catch (e) {toast(e.message==="offline" ? messages.attachment : e.message);}
-        finally {b.disabled = false; b.textContent = label;}
-      };
+      b.original=label;
+      b.transferID=transferID(key,f.part);
+      b.onclick=()=>downloadFile(key,f);
+      syncDownloadButton(b);
       $("downloads").append(b);
     }
     const draft = role() === "drafts";
@@ -2764,6 +2758,7 @@ function showCommands() {
   $("batchMore").hidden=!$("batchMenu").querySelector("button:not([hidden])");
   for (const id of ["Reply","ReplyAll","Forward"]) $("menu"+id).hidden=$(id[0].toLowerCase()+id.slice(1)).hidden;
   $("downloadMail").hidden=!!active?.clipped;
+  syncDownloadButtons();
   $("more").hidden=!active;
 }
 $("archiveOption").onclick=()=>{
@@ -3041,19 +3036,8 @@ $("headers").onclick=async()=>{
   finally {if (pick===selection) $("headers").disabled=false;}
 };
 $("print").onclick=()=>window.print();
-$("downloadMail").onclick=async()=>{
-  if (!active) return;
-  const key=active.key;
-  $("downloadMail").disabled=true;
-  try {
-    const file=await fetchFile(key,0,()=>{});
-    const link=document.createElement("a");
-    link.href=URL.createObjectURL(file);
-    link.download=file.name;
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),30000);
-  } catch(e) {toast(e.message==="offline"?messages.attachment:e.message);}
-  finally {$("downloadMail").disabled=false;}
+$("downloadMail").onclick=()=>{
+  if (active) downloadFile(active.key,{name:"MAIL-"+active.key.uid+".eml",part:0});
 };
 
 async function manageFolder(action,destination,ticket) {
@@ -3111,6 +3095,137 @@ $("deleteFolder").onclick=()=>confirmAction(tr("Delete empty folder?"),tr("Delet
 $("emptyTrash").onclick=()=>manageFolder("preview");
 $("readFolder").onclick=()=>confirmAction(tr("Mark all as read?"),tr("This marks every unread message in this folder as read, across all pages and filters."),tr("Mark All as Read"),()=>manageFolder("readAll"),false);
 
+// The reader is replaced on every click. File transfers belong to the tab,
+// identified independently of the currently displayed message or folder.
+const transfers=new Map();
+function transferID(key,part) {
+  return JSON.stringify([key.email,key.folder,key.validity,key.uid,part]);
+}
+function syncDownloadButton(b) {
+  const job=transfers.get(b.transferID);
+  b.disabled=!!job?.running;
+  b.textContent=b.disabled ? job.label : b.original;
+}
+function syncDownloadButtons() {
+  for (const b of $("downloads").children) syncDownloadButton(b);
+  $("downloadMail").disabled=!!active && !!transfers.get(transferID(active.key,0))?.running;
+}
+function releaseFile(job) {
+  clearTimeout(job.expiry);
+  if (job.link) {
+    URL.revokeObjectURL(job.link.href);
+    job.link=null;
+    job.action.hidden=true;
+  }
+}
+function dismissTransfer(job) {
+  job.controller.abort();
+  clearTimeout(job.slow);
+  clearTimeout(job.timeout);
+  releaseFile(job);
+  job.row.remove();
+  transfers.delete(job.id);
+  $("transfers").hidden=!transfers.size;
+  syncDownloadButtons();
+}
+function trimTransfers() {
+  const finished=[...transfers.values()].filter(t=>!t.running);
+  for (const t of finished.slice(0,-3)) dismissTransfer(t);
+}
+function downloadFile(key,f) {
+  const id=transferID(key,f.part), prior=transfers.get(id);
+  if (prior?.running || key.email!==email) return;
+  if (prior) dismissTransfer(prior);
+  const row=element("div","","transfer");
+  const body=element("div","","transferBody");
+  const name=element("bdi",f.name,"transferName");
+  name.title=f.name;
+  const status=element("span",tr("Queued"),"transferStatus");
+  // The progress element exposes the current value without announcing
+  // a stream of byte counts. Announce only the final result.
+  status.setAttribute("role","status");
+  status.setAttribute("aria-live","off");
+  const progress=element("progress","");
+  progress.max=100;
+  progress.setAttribute("aria-label",f.name);
+  const action=element("button",tr("Cancel"));
+  const close=element("button","×","dismiss");
+  close.title=tr("Close");
+  close.setAttribute("aria-label",tr("Close")+" · "+f.name);
+  close.hidden=true;
+  body.append(name,status,progress);
+  row.append(symbol("download"),body,action,close);
+  const job={id,row,action,controller:new AbortController(),running:true,
+    label:tr("Waiting to download ")+f.name};
+  transfers.set(id,job);
+  $("transfers").append(row);
+  $("transfers").hidden=false;
+  syncDownloadButtons();
+  close.onclick=()=>dismissTransfer(job);
+  action.onclick=()=>dismissTransfer(job);
+  const current=()=>transfers.get(id)===job && key.email===email;
+  let stamped=-Infinity, since, base=0, speed=0;
+  function report(percent,bytes) {
+    if (!current() || job.controller.signal.aborted) return;
+    const now=performance.now();
+    if (since===undefined) since=now;
+    if (now-stamped<150 && percent<100 && progress.value) return;
+    stamped=now;
+    clearTimeout(job.slow);
+    clearTimeout(job.timeout);
+    const amount=formatBytes(bytes);
+    const count=(percent ? percent+"% · " : "")+amount;
+    job.slow=setTimeout(()=>{
+      status.textContent=tr("Waiting for iCloud…")+" · "+count;
+    },8000);
+    job.timeout=setTimeout(()=>job.controller.abort(),60000);
+    if (percent) progress.value=percent;
+    else progress.removeAttribute("value");
+    if (now-since>=1000) {
+      const rate=(bytes-base)*1000/(now-since);
+      speed=speed ? 0.6*speed+0.4*rate : rate;
+      since=now;
+      base=bytes;
+    }
+    status.textContent=bytes ? count+(speed ? " · "+formatBytes(Math.round(speed))+"/s" : "") : tr("Connecting to iCloud…");
+    job.label="↓ "+(percent ? percent+"%" : amount)+"　"+f.name;
+    syncDownloadButtons();
+  }
+  fetchFile(key,f.part,report,null,job.controller.signal).then(file=>{
+    if (!current() || job.controller.signal.aborted) return;
+    // Edge owns the final save and its destination. Browser settings may
+    // prompt or block it, so keep a direct user gesture available briefly.
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(file);
+    link.download=file.name;
+    job.link=link;
+    job.expiry=setTimeout(()=>releaseFile(job),120000);
+    name.textContent=name.title=file.name;
+    status.setAttribute("aria-live","polite");
+    status.textContent=tr("Sent to Edge · Ctrl+J → Show in folder");
+    action.textContent=tr("Save Again");
+    action.onclick=()=>job.link?.click();
+    link.click();
+  }).catch(err=>{
+    if (!current()) return;
+    row.classList.add("failed");
+    status.setAttribute("aria-live","polite");
+    status.textContent=job.controller.signal.aborted ? tr("No data for 60 seconds. Check your connection.") :
+      Object.values(messages).includes(err.message) ? err.message : tr("Download interrupted. No file was saved.");
+    action.textContent=tr("Retry");
+    action.onclick=()=>downloadFile(key,f);
+  }).finally(()=>{
+    clearTimeout(job.slow);
+    clearTimeout(job.timeout);
+    if (!current()) return;
+    job.running=false;
+    progress.hidden=true;
+    close.hidden=false;
+    syncDownloadButtons();
+    trimTransfers();
+  });
+}
+
 function decode(str) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(str);
   const data = atob(str), bytes = new Uint8Array(data.length);
@@ -3120,16 +3235,43 @@ function decode(str) {
 // Keep one ordered IMAP decoder per window. A ticket only advances when
 // the previous chunk reached this page. Never save a partial file.
 let downloadQueue = Promise.resolve();
-function fetchFile(key,part,onProgress,stage = null) {
+async function readFileStream(response,onProgress,signal) {
+  const name=decodeURIComponent(response.headers.get("X-Mail-Name") || "");
+  const estimate=Number(response.headers.get("X-Mail-Bytes"));
+  if (!name || !Number.isSafeInteger(estimate) || estimate<0 || !response.body) throw Error(messages.attachment);
+  const input=response.body.getReader(), chunks=[];
+  let size=0;
+  try {
+    for (;;) {
+      const {value,done}=await input.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      size+=value.byteLength;
+      chunks.push(value);
+      onProgress(estimate ? Math.min(99,Math.floor(size*100/estimate)) : 0,size);
+    }
+  } finally {input.releaseLock();}
+  // EOF includes the server's tagged success. A failed or aborted response
+  // must never create a File, even when the estimated size was reached.
+  onProgress(100,size);
+  return new File(chunks,name,{type:"application/octet-stream"});
+}
+function fetchFile(key,part,onProgress,stage = null,signal) {
   const run = async () => {
+    signal?.throwIfAborted();
+    if (!stage) onProgress(0,0);
     let offset = 0, ticket = "", name;
     const chunks = [];
     do {
+      signal?.throwIfAborted();
       if (email !== key.email) throw new Error(messages.changed);
       const req = {...key,part,chunked:true,offset,ticket};
       const r = stage
         ? await api("stageAttachment",{...req,staged:stage.ticket,at:stage.offset})
-        : await api("download",req);
+        : await api("download",req,signal,onProgress);
+      signal?.throwIfAborted();
+      if (email !== key.email) throw new Error(messages.changed);
+      if (r.complete instanceof File) return r.complete;
       if (r.error || !r.file) throw new Error(describe(r.error));
       const data = stage ? null : decode(r.file.data || "");
       const size = stage ? r.file.size || 0 : data.length;
@@ -3146,7 +3288,7 @@ function fetchFile(key,part,onProgress,stage = null) {
         if (encodedBytes(offset)>stage.remaining) throw new Error(messages.mailSize);
       } else chunks.push(new Blob([data]));
       ticket = r.next || "";
-      onProgress(ticket ? Math.min(99,r.progress || 0) : 100);
+      onProgress(ticket ? Math.min(99,r.progress || 0) : 100,offset);
     } while (ticket);
     if (email !== key.email) throw new Error(messages.changed);
     if (stage) return {name,size:offset};
@@ -3606,7 +3748,10 @@ $("keepWriting").onclick=()=>$("closeWrite").close();
 $("discardWrite").onclick=()=>{ $("closeWrite").close(); discardWrite(); };
 $("saveWrite").onclick=()=>{ $("closeWrite").close(); submit(true); };
 window.addEventListener("beforeunload", e => {
-  if (dirty || sending) {e.preventDefault(); e.returnValue="";}
+  if (dirty || sending || [...transfers.values()].some(job=>job.running)) {
+    e.preventDefault();
+    e.returnValue="";
+  }
 });
 // First reject files whose Base64 with CRLF cannot fit even in an
 // empty letter. The host estimates the rest and validates the final MIME.
@@ -3948,6 +4093,12 @@ async function refreshList(manual=false,recovery=false,attempt=0) {
     // Changing the selection doesn't obsolete the folder list. A move or
     // flag change does, so coalesce a single fresh read after it settles.
     if (before!==mutation || changing) { refreshQueued = true; return; }
+    if (r.warning==="downloading") {
+      downloadQueue.then(()=>{
+        if (version===revision && before===mutation && canSync()) refreshList();
+      });
+      return;
+    }
     if (poll && r.warning==="busy") {
       clearTimeout(recheckTimer);
       recheckTimer=setTimeout(()=>{
@@ -4288,6 +4439,14 @@ const chinese = Object.freeze({
   "Show Less":"收起",
   "Loading message…":"正在读取正文…",
   "About ":"约 ",
+  "Downloads":"下载",
+  "Queued":"等待下载",
+  "Connecting to iCloud…":"正在连接 iCloud…",
+  "Waiting for iCloud…":"正在等待 iCloud 响应…",
+  "Sent to Edge · Ctrl+J → Show in folder":"已交给 Edge 保存 · Ctrl+J → 在文件夹中显示",
+  "Save Again":"再次保存",
+  "Download interrupted. No file was saved.":"下载中断，未保存文件。",
+  "No data for 60 seconds. Check your connection.":"已连续 60 秒未收到数据，请检查网络。",
   "Download ":"下载 ",
   "Waiting to download ":"等待下载　",
   "Delete Permanently…":"永久删除…",
