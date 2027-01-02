@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -45,6 +46,11 @@ func TestTimingTab(t *testing.T) {
 		a.reads.retry = time.Now().Add(time.Hour)
 	}
 	native(a, os.Stdin, os.Stdout)
+	if measureFile != "" {
+		measureLink.Lock()
+		fmt.Fprintln(os.Stderr, "peak", measureLink.peak)
+		measureLink.Unlock()
+	}
 }
 
 // Only the explicit download benchmark can supply file bytes. The ordinary
@@ -53,7 +59,17 @@ var measureFile string
 
 var measureRange = regexp.MustCompile("BODY\\.PEEK\\[2\\]<([0-9]+)\\.([0-9]+)>")
 
-func measureAttachment(cmd string, out *strings.Builder, mime string) bool {
+// Shared by all synthetic IMAP connections for this trial. The normal
+// rate limit applies per connection. An optional second limit models a
+// bottleneck shared by all connections, such as a slow network uplink.
+var measureLink struct {
+	sync.Mutex
+	next         time.Time
+	active, peak int
+	broken       bool
+}
+
+func measureAttachment(cmd string, out *strings.Builder, mime string, cut *int) bool {
 	matches := measureRange.FindAllStringSubmatch(cmd, -1)
 	if len(measureFile) == 0 || len(matches) == 0 {
 		return false
@@ -67,13 +83,80 @@ func measureAttachment(cmd string, out *strings.Builder, mime string) bool {
 		if start < 0 || count <= 0 || start > len(measureFile)-count {
 			return false
 		}
-		fmt.Fprintf(out, " BODY[2]<%d> {%d}\r\n%s", start, count, measureFile[start:start+count])
-		if split, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_WIRE")); start == 0 && split > 0 && split < count {
-			count = split
+		fmt.Fprintf(out, " BODY[2]<%d> {%d}\r\n", start, count)
+		// Break at an absolute wire position, or N bytes into the
+		// first eligible non-initial range, even if fetched out of order.
+		split, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_WIRE"))
+		if n, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_SEGMENT")); n > 0 && start > 0 {
+			split = start + n
 		}
+		if split > start && split < start+count {
+			measureLink.Lock()
+			if !measureLink.broken {
+				measureLink.broken = true
+				count = split - start
+				*cut = out.Len() + count
+				fmt.Fprintln(os.Stderr, "break", start, count)
+			}
+			measureLink.Unlock()
+		}
+		out.WriteString(measureFile[start : start+count])
 		fmt.Fprintln(os.Stderr, "attachment", start, count)
+		if *cut != 0 {
+			break
+		}
 	}
 	return true
+}
+
+func writeMeasuredReply(srv net.Conn, data string, rate time.Duration) error {
+	block := len(data)
+	var shared time.Duration
+	if measureFile != "" {
+		block = 32 << 10
+		if strings.Contains(data, " BODY[2]<") {
+			measureLink.Lock()
+			measureLink.active++
+			measureLink.peak = max(measureLink.peak, measureLink.active)
+			measureLink.Unlock()
+			defer func() {
+				measureLink.Lock()
+				measureLink.active--
+				measureLink.Unlock()
+			}()
+			if kb, _ := strconv.Atoi(os.Getenv("MAIL_ATTACHMENT_KIB_S")); kb > 0 {
+				rate = time.Duration(kb << 10)
+			}
+			if kb, _ := strconv.Atoi(os.Getenv("MAIL_SHARED_KIB_S")); kb > 0 {
+				shared = time.Duration(kb << 10)
+				rate = min(rate, shared)
+			}
+			// Keep slow simulated deliveries frequent enough to
+			// distinguish steady throughput from a stalled connection.
+			block = min(block, max(1024, int(rate)/8))
+		}
+	}
+	start := time.Now()
+	for i := 0; i < len(data); {
+		end := min(i+block, len(data))
+		at := start.Add(time.Duration(end) * time.Second / rate)
+		if shared > 0 {
+			// Reserve successive time slots without sleeping under the lock.
+			duration := time.Duration(end-i) * time.Second / shared
+			measureLink.Lock()
+			if next := measureLink.next.Add(duration); next.After(at) {
+				at = next
+			}
+			measureLink.next = at
+			measureLink.Unlock()
+		}
+		time.Sleep(time.Until(at))
+		if _, err := io.WriteString(srv, data[i:end]); err != nil {
+			return err
+		}
+		i = end
+	}
+	return nil
 }
 
 func timingConnect(ctx context.Context, _ credential) (inbox, error) {
@@ -117,6 +200,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 	type response struct {
 		at   time.Time
 		data string
+		cut  int
 	}
 	queue := make(chan response, 32)
 	go func() {
@@ -124,33 +208,10 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 		fmt.Fprint(srv, "* OK [CAPABILITY IMAP4rev1 MOVE] ready\r\n")
 		for r := range queue {
 			time.Sleep(time.Until(r.at))
-			throughput := rate
-			disconnect := false
-			if measureFile != "" && strings.Contains(r.data, " BODY[2]<") {
-				if kb, _ := strconv.Atoi(os.Getenv("MAIL_ATTACHMENT_KIB_S")); kb > 0 {
-					throughput = time.Duration(kb << 10)
-				}
-				if split, _ := strconv.Atoi(os.Getenv("MAIL_BREAK_WIRE")); split > 0 &&
-					strings.Contains(r.data, " BODY[2]<0>") && split < len(measureFile) {
-					if start := strings.Index(r.data, "}\r\n"+measureFile[:76]); start >= 0 && start+3+split < len(r.data) {
-						r.data = r.data[:start+3+split]
-						disconnect = true
-					}
-				}
+			if r.cut != 0 {
+				r.data = r.data[:r.cut]
 			}
-			start := time.Now()
-			for i := 0; i < len(r.data); {
-				end := len(r.data)
-				if measureFile != "" {
-					end = min(end, i+(32<<10))
-				}
-				time.Sleep(time.Until(start.Add(time.Duration(end) * time.Second / throughput)))
-				if _, err := io.WriteString(srv, r.data[i:end]); err != nil {
-					return
-				}
-				i = end
-			}
-			if disconnect {
+			if err := writeMeasuredReply(srv, r.data, rate); err != nil || r.cut != 0 {
 				return
 			}
 		}
@@ -180,10 +241,11 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 			deadline := time.Now().Add(delay)
 			tag, cmd, _ := strings.Cut(strings.TrimSpace(line), " ")
 			var out strings.Builder
+			var cut int
 			switch {
 			case strings.HasPrefix(cmd, "LOGIN "):
 				if os.Getenv("MAIL_CAPS") == "inline" {
-					queue <- response{deadline, tag + " OK [CAPABILITY IMAP4rev1 MOVE] welcome\r\n"}
+					queue <- response{at: deadline, data: tag + " OK [CAPABILITY IMAP4rev1 MOVE] welcome\r\n"}
 					continue
 				}
 			case cmd == "CAPABILITY":
@@ -247,7 +309,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 							fmt.Fprintf(&out, ` BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" %d 8192 NIL NIL NIL NIL)`, len(body))
 						}
 						if large && strings.Contains(cmd, "BODY.PEEK[") {
-							if strings.Contains(cmd, "BODY.PEEK[2]") && measureAttachment(cmd, &out, fileMIME) {
+							if strings.Contains(cmd, "BODY.PEEK[2]") && measureAttachment(cmd, &out, fileMIME, &cut) {
 								fmt.Fprint(&out, ")\r\n")
 								continue
 							}
@@ -281,7 +343,7 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 				return
 			}
 			fmt.Fprintf(&out, "%s OK done\r\n", tag)
-			queue <- response{deadline, out.String()}
+			queue <- response{at: deadline, data: out.String(), cut: cut}
 		}
 	}()
 	return login(client, "local", dummy)

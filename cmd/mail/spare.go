@@ -58,6 +58,15 @@ func (r *readerState) ready(m *mailbox) *mailbox {
 // Start after the list is usable, never add a login round trip to opening
 // MAIL. A slow, refused or disconnected helper cannot stall the main inbox.
 func (a *app) startSpare(m *mailbox, c credential) <-chan struct{} {
+	if !m.cacheableFolder(m.cache.folder) {
+		return nil
+	}
+	return a.startReader(m, c)
+}
+
+// An explicit attachment click may also need a reader in a custom
+// folder. Background previews remain limited to cacheable mailboxes.
+func (a *app) startReader(m *mailbox, c credential) <-chan struct{} {
 	r := &a.reads
 	if r.file != nil && r.file.spare != nil {
 		if completed(r.file.done) {
@@ -65,7 +74,7 @@ func (a *app) startSpare(m *mailbox, c credential) <-chan struct{} {
 		}
 		return r.file.done
 	}
-	if a.connect == nil || time.Now().Before(r.retry) || !m.cacheableFolder(m.cache.folder) || m.cache.validity == 0 {
+	if a.connect == nil || time.Now().Before(r.retry) || m.cache.folder == "" || m.cache.validity == 0 {
 		return nil
 	}
 	if s := r.other; s != nil {

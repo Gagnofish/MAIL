@@ -98,10 +98,11 @@ def main(tag):
 
 ## What changed
 
-- **Faster attachment downloads.** The local reader can stream a large attachment in one request. Photos already loaded with the message can be saved directly.
-- **Progress stays visible.** Keep the tab open and read another message. The bottom of the inbox shows the file name, progress and transfer speed. Cancel or retry from the same place.
-- **Recovery after a dropped connection.** For eligible attachments, MAIL can reconnect once and resume from the interrupted position. It checks the account, mailbox and message before continuing. A failed transfer stays visible for a retry.
-- **Find your file.** Once Edge receives the file, press **Ctrl+J** and select **Show in folder**. If you dismissed the save prompt, use **Save Again** within two minutes.
+- **Faster downloads on slow connections.** When a large attachment starts slowly, MAIL tests up to three read-only connections and keeps the ones that improve total speed. You can keep reading other messages.
+- **Better recovery.** MAIL can resume an interrupted range once, checking the account, mailbox and message. Closing a connection during a download no longer leaves two readers trying to finish the same data.
+- **Steadier progress.** The speed display averages the file bytes received over the last 16 seconds. After the transfer, press **Ctrl+J** in Edge and choose **Show in folder**.
+
+An 8 MiB test file took 2 minutes 25 seconds in the local reader, down from 6 minutes 41 seconds with the same simulated limit per connection. If all connections share one bandwidth limit, extra connections cannot raise it.
 
 The update keeps your original favorite and Windows sign-in. It adds no new extension permissions or on-disk mailbox cache.
 

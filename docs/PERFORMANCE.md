@@ -2,6 +2,48 @@
 
 [MAIL](../README.md) starts a new iCloud connection when you open an Edge favorite. It does not keep an on-disk mailbox cache. A cold start still includes connection setup, authentication, mailbox selection and the first message list.
 
+## Slow attachments in 1.16.4
+
+The default local reader can use up to three read-only IMAP connections for one large attachment. The browser still makes one download request. MAIL keeps the inbox connection available when a separate file reader can sign in.
+
+- After you click a file, MAIL starts with the first 64 KiB of an eligible MIME part of at least 2 MiB on the wire. Those bytes go straight into the file. No attachment bytes are fetched to test your connection before you click.
+- If the initial range takes at least 700 ms, MAIL tries a second reader while the first keeps downloading. It measures two rounds and keeps the new reader only if aggregate throughput improves by more than 20%. It applies the same test before keeping a third reader.
+- A shared bottleneck usually sends MAIL back to one reader. A refused login leaves the existing readers in place. On a fast connection the initial measurement can cost one extra round trip. If the first read-only session is still signing in, large downloads wait up to three seconds for it before using the main connection.
+- Each connection reads a different range. MAIL checks the account, folder generation, message identifier, section, position, length and server result. Up to 256 KiB of out-of-order data waits in memory for the earlier bytes. A single decoder handles the combined stream. The extra readers close when the transfer ends.
+- The displayed speed uses decoded bytes over roughly the last 16 seconds. The server transfers additional Base64 encoding and line breaks. At a sustained 20 KB/s of file data, 8 MB takes about 6 minutes 40 seconds.
+
+### Measurements
+
+Each slow test downloaded an 8 MiB sample with Chromium on Linux and a local IMAP simulator. A 28 KiB/s wire limit yields about 20.4 KiB/s of file data per connection. The round trip was 120 ms. The test compared every saved byte and verified that the requested ranges covered the encoded file exactly once. Results are individual runs. Real iCloud speeds depend on the server and network route.
+
+| Simulated limit | Version | Time to save | Peak file readers |
+| --- | --- | ---: | ---: |
+| 28 KiB/s per connection | 1.16.3 | 400.9 s | 1 |
+| 28 KiB/s per connection | 1.16.4 | 145.4 s | 3 |
+| Same limit, switch folders and interrupt a range | 1.16.4 | 145.7 s | 3 |
+| 28 KiB/s shared by all connections | 1.16.4 | 401.7 s | 2 during the trial, then 1 |
+
+In the per-connection test the new version cut elapsed time by about 64%. When the connections shared the same cap, total throughput stayed near the single-connection rate. Small attachments, the extension-only fallback reader, portable mode and original-message downloads do not use parallel ranges.
+
+### Reproduce the slow tests
+
+Use the [local prerequisites](BUILD.md#local-checks) in a 1.16.4 checkout. The test harness uses generated data and does not connect to a real mailbox.
+
+```bash
+set -e
+base=$(mktemp -d)
+mkdir "$base/old"
+git archive v1.16.3 | tar -x -C "$base/old"
+cp cmd/mail/startup_measure_test.go "$base/old/cmd/mail/"
+(cd "$base/old" && go test -c -tags measure -buildvcs=false -o "$base/before" ./cmd/mail)
+go test -c -tags measure -buildvcs=false -o "$base/after" ./cmd/mail
+export TRIALS=1 MAIL_DOWNLOAD_WAIT=0 MAIL_DOWNLOAD_SWITCH=1
+MAIL_ATTACHMENT_KIB_S=28 python3 -B tools/download_timing.py "$base/before" "$base/after"
+MAIL_SHARED_KIB_S=28 python3 -B tools/download_timing.py "$base/after"
+MAIL_ATTACHMENT_KIB_S=28 MAIL_DOWNLOAD_SWITCH=folder MAIL_BREAK_WIRE=7077833 \
+  python3 -B tools/download_timing.py "$base/after"
+```
+
 ## Attachment downloads in 1.16.3
 
 For a large attachment that iCloud lists separately from the message body, the local reader can now request the entire MIME part once. MAIL decodes the data as it arrives. Edge receives binary data through the existing authenticated local connection. In the 8 MiB example below, the number of IMAP file requests fell from 11 to 1 and the number of browser download requests fell from 22 to 1. The amount of data transferred from the mail server stayed the same.

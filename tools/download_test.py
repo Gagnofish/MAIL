@@ -85,12 +85,28 @@ def check(browser, width, language):
 
     row = page.locator(".transfer")
     buttons = page.locator("#downloads button")
+    # Start with 20 KB/s. Then deliver two extra four-second ranges at
+    # once, every four seconds. The long-term effective rate is 60 KB/s.
+    page.evaluate("window.elapsed=0; performance.now=()=>elapsed")
     buttons.first.click()
     page.wait_for_function("pendingFiles.length===1")
-    page.wait_for_timeout(1050)
-    page.evaluate("pendingFiles[0].enqueue(new Uint8Array(2000000))")
-    page.wait_for_function("document.querySelector('.transfer progress').value===25")
-    assert buttons.first.is_disabled() and "25%" in row.inner_text() and "/s" in row.inner_text()
+    rates = page.evaluate("""async () => {
+        const rates=[];
+        for (let second=1; second<=44; second++) {
+            elapsed=second*1000;
+            const burst=second>16 && second%4===0;
+            pendingFiles[0].enqueue(new Uint8Array(burst ? 180000 : 20000));
+            await Promise.resolve();
+            rates.push(document.querySelector(".transferStatus").textContent.split(" · ").at(-1));
+        }
+        delete performance.now;
+        return rates;
+    }""")
+    assert rates[:16] == ["20 KB/s"] * 16, rates
+    assert rates[19:32:4] == ["30 KB/s", "40 KB/s", "50 KB/s", "60 KB/s"], rates
+    assert rates[31:] == ["60 KB/s"] * 13, rates
+    assert row.locator("progress").evaluate("el=>el.value") == 25
+    assert buttons.first.is_disabled() and "25%" in row.inner_text() and "2 MB" in row.inner_text()
     check_leave = """() => {
         const event = new Event('beforeunload', {cancelable:true})
         window.dispatchEvent(event)
@@ -159,7 +175,7 @@ def check(browser, width, language):
     assert not issues, issues
     assert saves == ["Report 2027.pdf"] * 2, saves
     page.close()
-    print(width, language, "progress, interruption, retry, save again, queue, cancellation and cleanup passed")
+    print(width, language, "speed, progress, interruption, retry, save again, queue, cancellation and cleanup passed")
 
 
 if __name__ == "__main__":

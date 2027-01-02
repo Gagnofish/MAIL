@@ -119,10 +119,14 @@ func (a *app) fileConnection(ctx context.Context, m *mailbox, job *attachmentJob
 		job.spare, a.reads.other = spare, nil
 		spare.idle.Stop()
 		if !completed(spare.ready) {
+			wait := time.Second
+			if job.part.size >= adaptiveFile {
+				wait = 3 * time.Second
+			}
 			a.Unlock()
 			select {
 			case <-spare.ready:
-			case <-time.After(time.Second):
+			case <-time.After(wait):
 			case <-ctx.Done():
 			}
 			a.Lock()
@@ -177,6 +181,11 @@ func (a *app) streamAttachment(ctx context.Context, m *mailbox, c credential, q 
 	job := &attachmentJob{
 		done: make(chan struct{}), cancel: cancel, vault: a.vault, connect: a.connect,
 		email: c.email, generation: c.version, folder: q.Folder, uid: q.UID, validity: q.Validity, part: p,
+	}
+	// Reading a message for more than spareIdle can retire its reader.
+	// Recreate it on demand, still respecting a previous refusal.
+	if p.size >= adaptiveFile && a.reads.ready(m) == nil {
+		a.startReader(m, c)
 	}
 	a.reads.file = job
 	src := a.fileConnection(ctx, m, job, q)
@@ -262,51 +271,45 @@ func (j *attachmentJob) transfer(ctx context.Context, src *mailbox, header messa
 	return err
 }
 
-// A partial literal may be retried once, on a new read-only connection.
-// Only the same UIDVALIDITY and UID identify the original immutable bytes.
-// Never resume a completed literal with a missing or failed final status.
-func (j *attachmentJob) receive(ctx context.Context, m *mailbox, w io.Writer) error {
-	n, err := j.fetch(ctx, m, w, 0)
-	if err == nil || n <= 0 || n >= j.part.size || ctx.Err() != nil || j.connect == nil {
-		return err
-	}
+// Additional readers and reconnects both require the original account
+// and mailbox generation. A second login must never change message flags.
+func (j *attachmentJob) openReader(ctx context.Context, original *mailbox) (*mailbox, error) {
 	c, ok := j.current()
 	if !ok {
-		return errAuth
+		return nil, errAuth
 	}
 	dial, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	b, err := j.connect(dial, c)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	other, ok := b.(*mailbox)
-	if !ok || other == m {
-		if b != nil && b != m {
+	if !ok || other == original {
+		if b != nil && b != original {
 			b.close()
 		}
-		return errMissing
+		return nil, errMissing
 	}
-	defer other.close()
 	interrupt := context.AfterFunc(dial, func() { other.conn.Close() })
 	selected, err := other.c.Select(j.folder, &imap.SelectOptions{ReadOnly: true}).Wait()
 	if !interrupt() || err != nil || selected.UIDValidity != j.validity || !other.selectedName(j.folder) {
-		return errMissing
+		other.close()
+		return nil, errMissing
 	}
 	if _, ok := j.current(); !ok {
-		return errAuth
+		other.close()
+		return nil, errAuth
 	}
-	_, err = j.fetch(ctx, other, w, n)
-	return err
+	return other, nil
 }
 
-func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offset int64) (int64, error) {
+func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offset, size int64) (int64, error) {
 	abort := func() { m.conn.Close() }
 	stop := context.AfterFunc(ctx, abort)
 	defer stop()
 	stall := time.AfterFunc(timeout, abort)
 	defer stall.Stop()
-	size := j.part.size - offset
 	want := section(j.part.path, imap.PartSpecifierNone, size)
 	want.Partial.Offset = offset
 	uid := imap.UID(j.uid)
@@ -314,6 +317,9 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 	defer cmd.Close()
 	msg := cmd.Next()
 	if msg == nil {
+		if err := cmd.Close(); err != nil {
+			return 0, err
+		}
 		return 0, errMissing
 	}
 	var written int64
@@ -322,11 +328,13 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 		switch d := item.(type) {
 		case imapclient.FetchItemDataUID:
 			if d.UID != uid || verified {
+				abort()
 				return 0, errMissing
 			}
 			verified = true
 		case imapclient.FetchItemDataBodySection:
 			if !verified || written != 0 || !d.MatchCommand(want) || d.Literal == nil || d.Literal.Size() != size {
+				abort()
 				return 0, errMissing
 			}
 			buf := make([]byte, 32<<10)
@@ -334,6 +342,14 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 				// A slow connection can deliver only a fraction of a
 				// block at a time. Track that activity as it arrives.
 				n, err := d.Literal.Read(buf[:min(size-written, int64(len(buf)))])
+				broken := err != nil && !(err == io.EOF && written+int64(n) == size)
+				if broken {
+					// On a read error go-imap releases the response decoder.
+					// Wait for it before cmd.Close drains the short literal
+					// a second time from the same buffered reader.
+					abort()
+					<-m.c.Closed()
+				}
 				if n > 0 {
 					stall.Reset(timeout)
 					// Renew go-imap's fixed literal deadline while data flows.
@@ -346,8 +362,7 @@ func (j *attachmentJob) fetch(ctx context.Context, m *mailbox, w io.Writer, offs
 					}
 					written += int64(n)
 				}
-				if err != nil && !(err == io.EOF && written == size) {
-					abort()
+				if broken {
 					return written, err
 				}
 			}

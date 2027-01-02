@@ -2,7 +2,7 @@
 
 **Sign in once. Open your iCloud inbox from an Edge favorite, even after a Windows restart.**
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.3) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.3/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.4) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.4/SHA256SUMS.txt)
 
 ## Why use MAIL when iCloud.com already has Mail?
 
@@ -45,6 +45,8 @@ From now on, click the favorite to open MAIL, even after a restart. Edge starts 
 | Download | Click an attachment, including a named inline photo or document. Use **More** to download a complete message as an `.eml` file when available. |
 
 **Find a download.** Keep the MAIL tab open while the file transfers. You can read other messages and follow progress at the bottom of the inbox. If a transfer fails, choose **Retry**. Once MAIL hands a file to Edge, press **Ctrl+J** and choose **Show in folder** to find it. If Edge blocked the save or you dismissed the prompt, **Save Again** reuses the completed file for up to two minutes.
+
+**Slow attachments.** When a large attachment starts slowly, the local reader can use up to three read-only connections to download different parts of the file. MAIL keeps extra connections only when they help. A shared network limit still applies. [See the download tests](docs/PERFORMANCE.md).
 
 The plain-text view shows up to 384 KiB. If a message is cut short, use **More** to download the original when available. The editor accepts up to 500,000 bytes of UTF-8 text.
 

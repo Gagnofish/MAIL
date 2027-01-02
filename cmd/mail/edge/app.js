@@ -3164,11 +3164,11 @@ function downloadFile(key,f) {
   close.onclick=()=>dismissTransfer(job);
   action.onclick=()=>dismissTransfer(job);
   const current=()=>transfers.get(id)===job && key.email===email;
-  let stamped=-Infinity, since, base=0, speed=0;
+  const samples=[];
+  let stamped=-Infinity, speed=0;
   function report(percent,bytes) {
     if (!current() || job.controller.signal.aborted) return;
     const now=performance.now();
-    if (since===undefined) since=now;
     if (now-stamped<150 && percent<100 && progress.value) return;
     stamped=now;
     clearTimeout(job.slow);
@@ -3181,11 +3181,13 @@ function downloadFile(key,f) {
     job.timeout=setTimeout(()=>job.controller.abort(),60000);
     if (percent) progress.value=percent;
     else progress.removeAttribute("value");
-    if (now-since>=1000) {
-      const rate=(bytes-base)*1000/(now-since);
-      speed=speed ? 0.6*speed+0.4*rate : rate;
-      since=now;
-      base=bytes;
+    // Ranges can finish together. Measure decoded bytes over 16 seconds
+    // (or since the request started), with at most one sample per second.
+    if (!samples.length || now-samples.at(-1).time>=1000) {
+      while (samples.length>1 && now-samples[1].time>=16000) samples.shift();
+      const base=samples[0];
+      if (base) speed=(bytes-base.bytes)*1000/(now-base.time);
+      samples.push({time:now,bytes});
     }
     status.textContent=bytes ? count+(speed ? " · "+formatBytes(Math.round(speed))+"/s" : "") : tr("Connecting to iCloud…");
     job.label="↓ "+(percent ? percent+"%" : amount)+"　"+f.name;
