@@ -294,7 +294,7 @@ func (j *attachmentJob) openReader(ctx context.Context, original *mailbox) (*mai
 		return nil, errMissing
 	}
 	interrupt := context.AfterFunc(dial, func() { other.conn.Close() })
-	selected, err := other.c.Select(j.folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+	selected, err := other.selectMailbox(j.folder, true)
 	if !interrupt() || err != nil || selected.UIDValidity != j.validity || !other.selectedName(j.folder) {
 		other.close()
 		return nil, errMissing

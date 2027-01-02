@@ -220,6 +220,7 @@ function clearMail() {
   $("downloads").replaceChildren();
   folders=[{name:"INBOX",role:"inbox"}];
   unreadCounts.clear();
+  folderButtons.clear();
   recentAddresses.clear();
   clearTimeout(addressSweep);
   folder="INBOX";
@@ -699,11 +700,14 @@ function visibleHint(scroll=false) {
     if (version!==revision || selecting || document.hidden || !canCheck()) return;
     const area=$("list").getBoundingClientRect();
     if (!area.height) return;
-    const visible=listRows().filter(b=>{
+    const visible=[];
+    for (const b of listRows()) {
       const pos=b.getBoundingClientRect();
-      return pos.bottom>area.top && pos.top<area.bottom;
-    });
-    hintRows(scroll?visible.slice(-5):visible.slice(0,5));
+      if (pos.top>=area.bottom) break;
+      if (pos.bottom>area.top) visible.push(b);
+      if (!scroll && visible.length===5) break;
+    }
+    hintRows(scroll?visible.slice(-5):visible);
   },scroll?95:45);
 }
 $("list").addEventListener("scroll",visibleHint,{passive:true});
@@ -864,7 +868,11 @@ function listFailure() {
   scheduleRetry();
 }
 async function load(retry=false,page=false,quick=false) {
-  const previous=validity;
+  // Dispatch first: tearing down the old reader can include a large
+  // iframe. Reset scroll on the outgoing list, not the new page of rows.
+  const continued=page || search || filter || fields.since || fields.through;
+  const pendingList=api("list",{email,folder,filter,search,...fields,offset,page,quick,reset:true,validity:continued?validity:0});
+  if (validity) $("list").scrollTop=0;
   resetPage(retry);
   resetView();
   if (!page) clearLayouts();
@@ -880,8 +888,7 @@ async function load(retry=false,page=false,quick=false) {
   $("refreshBtn").disabled = $("prev").disabled = $("next").disabled = true;
   if (!retry) notice(tr("Checking for mail…"));
   try {
-    const continued=page || search || filter || fields.since || fields.through;
-    const r = await api("list", {email,folder,filter,search,...fields,offset,page,quick,reset:true,validity:continued?previous:0});
+    const r = await pendingList;
     if (version !== revision) return;
     if (r.error === "changed") return start();
     if (r.error === "auth") {
@@ -903,7 +910,6 @@ async function load(retry=false,page=false,quick=false) {
     if (!rows.length && offset) {offset = 0; return load();}
     if (!rows.length) notice(filter || search || fields.since || fields.through ? tr("No matching messages") : tr("No messages"));
     else $("list").replaceChildren(...rows.map(item));
-    $("list").scrollTop = 0;
     partialPage=!!r.partial;
     pageCounts(total,rows.length);
     if (partialPage) { fillInbox(); visibleHint(); }
@@ -955,11 +961,13 @@ function symbol(icon) {
   return svg;
 }
 const folderIcons={inbox:"inbox",drafts:"draft",sent:"send",archive:"box",trash:"bin",junk:"junk"};
-const unreadCounts=new Map();
+const unreadCounts=new Map(), folderButtons=new Map();
+let folderLocale, currentFolderButton;
 function badge(b) {
   const n=unreadCounts.get(b.dataset.name);
   const current=b.querySelector(".unseen");
   if (!n) {current?.remove();return;}
+  if (current && current.title===n+tr(" unread")) return;
   const count=current || element("span","","unseen");
   count.textContent=n>999?"999+":String(n);
   count.title=n+tr(" unread");
@@ -969,25 +977,54 @@ function badge(b) {
 function setUnread(name,count) {
   if (Number.isInteger(count) && count>=0) unreadCounts.set(name,count);
   else unreadCounts.delete(name);
-  for (const b of $("mailboxes").querySelectorAll(".mailbox")) {
-    if (b.dataset.name===name) badge(b);
-  }
+  const b=folderButtons.get(name);
+  if (b) badge(b);
 }
 function adjustUnread(name,delta) {
   if (delta && unreadCounts.has(name)) setUnread(name,unreadCounts.get(name)+delta);
 }
+function selectFolderButton() {
+  $("boxName").textContent=folderName[role()] || folder;
+  const b=folderButtons.get(folder);
+  if (currentFolderButton===b) return;
+  currentFolderButton?.removeAttribute("aria-current");
+  $("editFolder")?.remove();
+  currentFolderButton=b;
+  if (!b) return;
+  b.setAttribute("aria-current","true");
+  if (!b.folderRole) {
+    const edit=element("button","");
+    edit.id="editFolder";
+    edit.title=tr("Manage Folder");
+    edit.setAttribute("aria-label",edit.title);
+    edit.setAttribute("popovertarget","customMenu");
+    edit.append(symbol("more"));
+    b.parentElement.append(edit);
+  }
+}
 function renderFolders() {
+  // Page, expansion and refresh responses can repeat the entire directory.
+  // Preserve controls and focus if only the order or unread counts changed.
+  if (folderLocale===uiLocale && folders.length===folderButtons.size &&
+      folders.every(f=>folderButtons.has(f.name) && folderButtons.get(f.name).folderRole===f.role)) {
+    return selectFolderButton();
+  }
+  folderLocale=uiLocale;
+  folderButtons.clear();
+  currentFolderButton=null;
   $("folders").replaceChildren();
   $("customFolders").replaceChildren();
-  $("boxName").textContent=folderName[role()] || folder;
   const order=Object.keys(folderIcons);
   const rank=f=>f.role==="system" && f.name.toLowerCase()==="vip"?0.5:
     order.includes(f.role)?order.indexOf(f.role):order.length;
-  const sorted=[...folders].sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,uiLocale,{numeric:true}));
+  const byName=new Intl.Collator(uiLocale,{numeric:true});
+  const sorted=[...folders].sort((a,b)=>rank(a)-rank(b)||byName.compare(a.name,b.name));
   for (const f of sorted) {
     const row=element("div","","navRow");
     const b=element("button","","mailbox");
     const label=folderName[f.role]||f.name;
+    folderButtons.set(f.name,b);
+    b.folderRole=f.role;
     b.dataset.name=f.name;
     b.title=label;
     b.append(symbol(folderIcons[f.role]||"move"),element("bdi",label));
@@ -998,24 +1035,13 @@ function renderFolders() {
       folder=f.name;
       offset=0;
       resetSearch();
-      renderFolders();
+      selectFolderButton();
       load();
     };
     row.append(b);
-    if (folder===f.name) {
-      b.setAttribute("aria-current","true");
-      if (!f.role) {
-        const edit=element("button","");
-        edit.id="editFolder";
-        edit.title=tr("Manage Folder");
-        edit.setAttribute("aria-label",edit.title);
-        edit.setAttribute("popovertarget","customMenu");
-        edit.append(symbol("more"));
-        row.append(edit);
-      }
-    }
     $(f.role?"folders":"customFolders").append(row);
   }
+  selectFolderButton();
 }
 // Only a random nonce crosses the drag clipboard, no UID or message data.
 // Accept a trusted gesture from this tab and the original generation only.
@@ -2655,6 +2681,10 @@ async function read(m, button) {
   const key = {email,folder,uid:m.uid,validity};
   lastPick=Math.max(lastPick+1,Math.floor((performance.timeOrigin+performance.now())*1000));
   const pendingBody=api("read",{...key,pick:lastPick});
+  // Reset a visible pane before changing the DOM to avoid laying out the
+  // empty intermediate state. A collapsed mobile pane must be shown first.
+  const readerVisible=$("reader").getClientRects().length>0;
+  if (readerVisible) $("reader").scrollTop=0;
   resetHeaders();
   resetView();
   document.querySelector(".message.active")?.classList.remove("active");
@@ -2677,7 +2707,7 @@ async function read(m, button) {
   $("downloads").replaceChildren();
   $("recipients").textContent = "";
   for (const id of ["reply","replyAll","edit","forward","more","move","trash"]) $(id).hidden = true;
-  $("reader").scrollTop = 0;
+  if (!readerVisible) $("reader").scrollTop=0;
   try {
     const r = await pendingBody;
     clearTimeout(loading);
@@ -2813,7 +2843,7 @@ function listCommands(r,unstableCounts=false) {
       if (unstableCounts && f.name===folder) continue;
       if (Number.isInteger(count) && count>=0) unreadCounts.set(f.name,count);
     }
-    for (const b of $("mailboxes").querySelectorAll(".mailbox")) badge(b);
+    for (const b of folderButtons.values()) badge(b);
   }
   $("list").classList.toggle("withPreviews",["inbox","sent","archive"].includes(role()) && !filter && !search && !fields.since && !fields.through);
   allowFlags=!!r.flags;
@@ -4126,7 +4156,7 @@ function updatePage(rows,total,stamp=flagClock,snapshot=false) {
       items.find(b=>b.dataset.uid===focus)?.querySelector(".openRow").focus({preventScroll:true});
     }
     const same = anchor && items.find(b=>b.dataset.uid===anchor.dataset.uid);
-    list.scrollTop = same ? list.scrollTop+same.getBoundingClientRect().top-top : scroll;
+    if (scroll) list.scrollTop = same ? list.scrollTop+same.getBoundingClientRect().top-top : scroll;
   }
   for (const [uid,edit] of seenEdits) {
     if (!edit.waiting && edit.stamp<=stamp) seenEdits.delete(uid);
@@ -4578,5 +4608,7 @@ const chinese = Object.freeze({
   "Switch to Simplified Chinese":"切换到简体中文"
 });
 
-initializeLanguage();
+// The first await in start() lets the bookmark or local session handshake
+// run while we capture the static labels, before any user data is rendered.
 start();
+initializeLanguage();

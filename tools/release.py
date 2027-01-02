@@ -98,12 +98,9 @@ def main(tag):
 
 ## What changed
 
-- **Faster downloads on uneven connections.** MAIL gives faster readers larger chunks and keeps transferring data while another connection signs in. It can recover once if a connection drops in the middle of a chunk or between chunks.
-- **Quicker reading.** The newest message gets priority over nearby previews. A folder count or paperclip arriving during a click no longer causes a second copy of the same message to be fetched. More PDF and archive attachments stay on the server until you need them.
-- **Responsive images.** MAIL recognizes more newsletter images and waits to fetch mobile-only artwork until the message fits the smaller layout.
-- **Save again.** Click the same attachment again within two minutes to reuse the completed file while its download entry is open. Press **Ctrl+J** in Edge and choose **Show in folder** to find it.
-
-With a simulated slow connection and a delayed second sign-in, an 8 MiB attachment took 2 minutes 26 seconds, down from 6 minutes 41 seconds in 1.16.4. Extra connections cannot raise a shared bandwidth limit. Real iCloud speeds vary.
+- **Open the inbox sooner.** When you open your Edge favorite, MAIL sends the sign-in and inbox selection requests together. It waits for both to succeed before reading any headers. If the server rejects the early selection, MAIL tries it again after sign-in.
+- **Read while previews load.** On a slow connection, a click can use the first available reader. A message that has already arrived can be prepared while the next one downloads. Opening a message still marks it as read.
+- **Turn pages with less waiting.** A preview on a separate connection no longer holds up a new page of the same inbox. Edge also reuses unchanged folder controls and avoids an extra layout when switching messages.
 
 The update keeps your original favorite and Windows sign-in. It adds no new extension permissions or on-disk mailbox cache.
 

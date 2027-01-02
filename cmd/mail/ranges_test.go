@@ -247,7 +247,12 @@ func TestFileRangeInterruptedSocket(t *testing.T) {
 			})
 			job := &attachmentJob{email: testAddress, generation: 1, vault: &testVault{credential{testAddress, dummy, 1}},
 				folder: "INBOX", uid: 7, validity: 42, part: sectionPart{path: []int{2, 1}, size: int64(len(wire))},
-				connect: func(context.Context, credential) (inbox, error) { return replacement, nil },
+				connect: func(ctx context.Context, _ credential) (inbox, error) {
+					if ctx.Value(inboxKey{}) != nil {
+						t.Error("resume must use a sequential login and EXAMINE")
+					}
+					return replacement, nil
+				},
 			}
 			r := fileReaders{attachmentJob: job, original: first, boxes: []*mailbox{first, broken}}
 			defer r.keep(0)

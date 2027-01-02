@@ -13,6 +13,23 @@ func (q request) paging() bool {
 	return q.Op == "list" && q.Page && q.Validity != 0 && !q.filtered() && q.Offset%pageSize == 0
 }
 
+func (m *mailbox) recentPage(q request) bool {
+	return len(m.folders) > 0 && m.selected(q) && time.Now().Before(m.cache.page.until)
+}
+
+// A slow preview on the independent reader must not hold up an explicit
+// request for an uncached page. Only reuse the current selection. Finish
+// outstanding flag changes and primary work before issuing a sequence FETCH.
+func (m *mailbox) pageDuringPreview(q request) bool {
+	if m.warmSource == nil || m.warmSource == m || m.pending == nil || m.warmed == nil ||
+		m.direct != nil || m.afterTask != nil || m.tail != nil || m.applyFolders != nil ||
+		len(m.cache.structures) != 0 || !m.recentPage(q) {
+		return false
+	}
+	m.reconcileSeen()
+	return len(m.acknowledgements) == 0
+}
+
 func listOptions(full bool) *imap.FetchOptions {
 	opt := &imap.FetchOptions{UID: true, Flags: true, RFC822Size: full, Envelope: full, InternalDate: full}
 	if full {

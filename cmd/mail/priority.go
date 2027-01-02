@@ -216,10 +216,16 @@ func (a *app) readClick(ctx context.Context, m *mailbox, c credential, q request
 				first = m.waitBefore(q.UID)
 				// A disjoint FETCH can pipeline on the main session but its
 				// literal may still be queued behind a slow prefetch. Prefer
-				// an already idle helper without starting or waiting for one.
+				// an already idle helper without starting a new session.
 				warming := m.warmSource == m && m.pending != nil && !completed(m.pending.done)
 				if spare != nil && spare.direct == nil && (first != nil || warming) {
 					source, first = spare, nil
+				} else if first == nil && warming && spare == nil && a.reads.other != nil &&
+					(m.warmDelay > slowWarm || time.Since(m.pending.queued) > slowWarm) {
+					// A helper is already connecting. On slow links, let the
+					// first available session take the click exactly once.
+					// The first batch may be slow before we have a sample.
+					first, second = m.pending.done, a.reads.other.ready
 				} else if first != nil {
 					if spare != nil {
 						second = spare.direct.task.done

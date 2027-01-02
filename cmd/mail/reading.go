@@ -13,13 +13,15 @@ import (
 // The cache belongs to one authenticated IMAP connection and selected
 // mailbox generation. Never write message contents to disk.
 const (
-	bodyBudget = 12 << 20
-	maxBody    = 3 << 20
-	warmLimit  = 128 << 10
-	hintLimit  = 256 << 10
-	warmCount  = 6
-	warmBudget = 384 << 10
-	keepFor    = 5 * time.Minute
+	bodyBudget  = 12 << 20
+	maxBody     = 3 << 20
+	warmLimit   = 128 << 10
+	hintLimit   = 256 << 10
+	warmCount   = 6
+	warmBudget  = 384 << 10
+	lightBudget = 64 << 10
+	slowWarm    = 500 * time.Millisecond
+	keepFor     = 5 * time.Minute
 )
 
 type cachedLetter struct {
@@ -147,16 +149,7 @@ func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, err
 	}
 	// SELECT itself does not change any message flags. Use PEEK for both
 	// prefetches and downloads, and STORE only after a successful open.
-	open := m.opening
-	m.opening = nil
-	if open != nil && (name != "INBOX" || time.Since(m.openingAt) > 3*time.Second) {
-		_, _ = open.Wait()
-		open = nil
-	}
-	if open == nil {
-		open = m.c.Select(name, nil)
-	}
-	box, err := open.Wait()
+	box, err := m.selectMailbox(name, false)
 	if err == nil && !m.selectedName(name) {
 		err = net.ErrClosed
 	}
@@ -176,6 +169,7 @@ func (m *mailbox) selectFolder(name string, refresh bool) (*imap.SelectData, err
 // in the background. Later IMAP commands wait for the previous response
 // to avoid overlapping FETCH sets, but the UI and image requests needn't.
 type imapTask struct {
+	queued  time.Time
 	seenUID uint32
 	elapsed time.Duration
 	done    chan struct{}
@@ -187,7 +181,7 @@ func (m *mailbox) background(fn func() error) *imapTask {
 }
 
 func (m *mailbox) backgroundAfter(prior *imapTask, fn func() error) *imapTask {
-	task := &imapTask{done: make(chan struct{})}
+	task := &imapTask{queued: time.Now(), done: make(chan struct{})}
 
 	go func() {
 		// The previous operation has its own deadline. A pending Seen
@@ -344,6 +338,9 @@ func (m *mailbox) idle() bool {
 }
 
 func (m *mailbox) readyForBodies() bool {
+	// A busy hint can still carry previews. Publish complete PEEKs without
+	// waiting for the rest of the batch, a folder listing or MIME decoding.
+	m.drainWarm()
 	if m.direct != nil && !completed(m.direct.task.done) {
 		return false
 	}
@@ -369,7 +366,7 @@ func lightGroup(rows []summary) []summary {
 	var size int64
 	for i, row := range rows {
 		size += row.size
-		if i > 0 && size > 64<<10 {
+		if i > 0 && size > lightBudget {
 			return rows[:i]
 		}
 	}
@@ -392,9 +389,7 @@ type warmTrees map[imap.UID]*imapclient.FetchMessageBuffer
 func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, prioritize bool, trees warmTrees) {
 	// Page transitions and pointer hints also compete with actual clicks.
 	// The background sweep has its own adaptive width and accounting.
-	if prioritize && trees == nil && m.warmDelay > 500*time.Millisecond {
-		rows = lightGroup(rows)
-	}
+	light := prioritize && trees == nil && m.warmDelay > slowWarm
 	var ids []imap.UID
 	var total int64
 	firstLimit := limit
@@ -409,7 +404,15 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 		if trees != nil && i == 0 && row.size > limit {
 			maxSize = hintLimit
 		}
-		if row.UID == 0 || row.size <= 0 || row.size > maxSize || total+row.size > warmBudget || m.cache.find(row.UID) != nil || m.seenWait(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
+		if row.UID == 0 || row.size <= 0 || m.cache.find(row.UID) != nil || m.seenWait(row.UID) != nil || slices.Contains(ids, imap.UID(row.UID)) {
+			continue
+		}
+		// A post-open hint starts with the current message. Charge only
+		// missing bodies to the slow-link budget, in requested order.
+		if light && (row.size > maxSize || len(ids) > 0 && total+row.size > lightBudget) {
+			break
+		}
+		if row.size > maxSize || total+row.size > warmBudget {
 			continue
 		}
 		if len(ids) == 0 {
@@ -467,7 +470,16 @@ func (m *mailbox) warmBatch(source *mailbox, rows []summary, limit int64, priori
 func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, results chan<- cachedLetter, signals map[uint32]chan struct{}, trees warmTrees) error {
 	defer cmd.Close()
 	seen := make(map[imap.UID]bool)
-	var recent []cachedLetter
+	// Overlap parsing with the next literal. One worker per command, with
+	// room for every UID so decoding can never stall the IMAP collector.
+	// A foreground click can still prime its own message ahead of the queue.
+	decode := make(chan cachedLetter, len(ids))
+	defer close(decode)
+	go func() {
+		for b := range decode {
+			b.prime()
+		}
+	}()
 	for message := cmd.Next(); message != nil; message = cmd.Next() {
 		item, err := message.Collect()
 		if err != nil {
@@ -491,13 +503,8 @@ func collectWarm(cmd *imapclient.FetchCommand, ids []imap.UID, limit int64, resu
 			ready: &preparedLetter{}, until: time.Now().Add(keepFor)}
 		results <- b
 		close(signals[b.uid])
-		recent = append(recent, b)
+		decode <- b
 	}
-	// Servers commonly deliver ascending UIDs. Decode in list order.
-	slices.SortFunc(recent, func(a, b cachedLetter) int {
-		return slices.Index(ids, imap.UID(a.uid)) - slices.Index(ids, imap.UID(b.uid))
-	})
-	prepareRecent(recent)
 	return cmd.Close()
 }
 

@@ -27,8 +27,7 @@ const (
 )
 
 type mailbox struct {
-	opening          *imapclient.SelectCommand
-	openingAt        time.Time
+	opening          *inboxSelection
 	direct           *clickJob
 	warmSignals      map[uint32]chan struct{}
 	warmSource       *mailbox
@@ -71,7 +70,7 @@ func (p *imapProfile) connect(ctx context.Context, cred credential) (inbox, erro
 		}
 		stop := context.AfterFunc(ctx, func() { conn.Close() })
 		defer stop()
-		m, err := login(conn, user, cred.password)
+		m, err := loginFor(ctx, conn, user, cred.password)
 		if err != nil {
 			return nil, err
 		}
@@ -79,13 +78,23 @@ func (p *imapProfile) connect(ctx context.Context, cred credential) (inbox, erro
 	})
 }
 
-func login(conn net.Conn, user, password string) (*mailbox, error) {
+func loginFor(ctx context.Context, conn net.Conn, user, password string) (*mailbox, error) {
 	stop := time.AfterFunc(timeout, func() { conn.Close() })
 	defer stop.Stop()
 	c := imapclient.New(conn, &imapclient.Options{WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader}})
+	m := &mailbox{c: c, conn: conn}
 	err := c.WaitGreeting()
 	if err == nil {
-		err = c.Login(user, password).Wait()
+		auth := c.Login(user, password)
+		// Like go-imap's pipelining example, issue the known selection
+		// before waiting for LOGIN. No FETCH is sent until both succeed.
+		if readOnly, ok := ctx.Value(inboxKey{}).(bool); ok && ctx.Err() == nil {
+			m.openInbox(readOnly, true)
+		}
+		err = auth.Wait()
+		if m.opening != nil {
+			m.opening.at = time.Now()
+		}
 	}
 	if err != nil {
 		c.Close()
@@ -96,7 +105,7 @@ func login(conn net.Conn, user, password string) (*mailbox, error) {
 		}
 		return nil, err
 	}
-	return &mailbox{c: c, conn: conn}, nil
+	return m, nil
 }
 
 func (m *mailbox) query(q request) (response, error) {
@@ -143,10 +152,13 @@ func (m *mailbox) query(q request) (response, error) {
 			return r, nil
 		}
 	}
-	m.finish()
-	if q.paging() {
-		if r, ok := m.cachedPage(q); ok {
-			return r, nil
+	parallelPage := q.paging() && m.pageDuringPreview(q)
+	if !parallelPage {
+		m.finish()
+		if q.paging() {
+			if r, ok := m.cachedPage(q); ok {
+				return r, nil
+			}
 		}
 	}
 	stop := time.AfterFunc(timeout, func() { m.conn.Close() })
@@ -185,7 +197,7 @@ func (m *mailbox) query(q request) (response, error) {
 		if q.Op == "list" && (len(m.folders) == 0 || (!recentFolders && !q.paging() && !q.Background)) {
 			discovered = m.beginDiscovery()
 		}
-		reuse := q.paging() && len(m.folders) > 0 && m.cache.validity == q.Validity && time.Now().Before(m.cache.page.until)
+		reuse := parallelPage || q.paging() && m.recentPage(q)
 		box, err = m.selectFolder(q.Folder, q.Op == "list" && !reuse && !searchSelected)
 	}
 	if discovered != nil {

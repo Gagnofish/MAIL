@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"time"
-
-	"github.com/emersion/go-imap/v2"
 )
 
 // One optional, read-only IMAP connection per active window. It never
@@ -101,7 +99,7 @@ func (a *app) startReader(m *mailbox, c credential) <-chan struct{} {
 		defer close(s.ready)
 		limit, stop := context.WithTimeout(ctx, timeout)
 		defer stop()
-		box, err := dial(limit, c)
+		box, err := dial(readerContext(limit, s.folder), c)
 		if err != nil {
 			return
 		}
@@ -115,7 +113,7 @@ func (a *app) startReader(m *mailbox, c credential) <-chan struct{} {
 		closeConn := func() { other.conn.Close() }
 		context.AfterFunc(ctx, closeConn)
 		cancelSelect := context.AfterFunc(limit, closeConn)
-		selected, err := other.c.Select(s.folder, &imap.SelectOptions{ReadOnly: true}).Wait()
+		selected, err := other.selectMailbox(s.folder, true)
 		if !cancelSelect() || err != nil || selected.UIDValidity != s.validity || !other.selectedName(s.folder) || ctx.Err() != nil {
 			other.close()
 			return

@@ -2,7 +2,7 @@
 
 **Sign in once. Open your iCloud inbox from an Edge favorite, even after a Windows restart.**
 
-**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.5) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.5/SHA256SUMS.txt)
+**[Download MAIL.exe for Intel or AMD](https://github.com/Gagnofish/MAIL/releases/download/v1.16.6/MAIL.exe)** · [Windows on Arm](https://github.com/Gagnofish/MAIL/releases/download/v1.16.6/MAIL-arm64.exe) · [Release notes](https://github.com/Gagnofish/MAIL/releases/tag/v1.16.6) · [SHA-256 checksums](https://github.com/Gagnofish/MAIL/releases/download/v1.16.6/SHA256SUMS.txt)
 
 ## Why use MAIL when iCloud.com already has Mail?
 

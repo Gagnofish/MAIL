@@ -182,10 +182,17 @@ func (m *mailbox) listResponse(box *imap.SelectData, total uint32) response {
 	// out-of-date totals after an open, a move or a flag edit.
 	counts := m.unseen
 	m.unseen = nil
-	return response{Total: total, Validity: box.UIDValidity, Folders: m.folders, Separator: m.separator, Unseen: counts,
-		Flags: writable(box, imap.FlagSeen), Star: writable(box, imap.FlagFlagged),
-		Move:  !box.ReadOnly && (m.c.Caps().Has(imap.CapMove) || m.targetedDelete(box)),
-		Purge: m.cache.folder == m.find("trash") && m.targetedDelete(box)}
+	r := response{Total: total, Validity: box.UIDValidity, Folders: m.folders, Separator: m.separator, Unseen: counts,
+		Flags: writable(box, imap.FlagSeen), Star: writable(box, imap.FlagFlagged)}
+	// Caps can block on the post-login CAPABILITY reply. Until LIST has
+	// supplied destinations and identified Trash, neither action is usable.
+	// The next expansion publishes these commands with the folders.
+	if len(m.folders) > 0 && !box.ReadOnly {
+		targeted := m.targetedDelete(box)
+		r.Move = targeted || m.c.Caps().Has(imap.CapMove)
+		r.Purge = targeted && m.cache.folder == m.find("trash")
+	}
+	return r
 }
 
 func (m *mailbox) known(name string) bool {

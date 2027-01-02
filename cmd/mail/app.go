@@ -425,6 +425,7 @@ func (a *app) handle(ctx context.Context, q request) response {
 	}
 	// Retry only safe reads on stale connections. Setting Seen is idempotent.
 	reused := a.box != nil && q.Op != "change" && q.Op != "folder"
+	firstAttempt := true
 	for {
 		if a.box == nil {
 			box, err := a.connect(ctx, c)
@@ -472,10 +473,13 @@ func (a *app) handle(ctx context.Context, q request) response {
 			return fail("missing")
 		}
 		a.dropMailbox()
-		if !reused || ctx.Err() != nil {
+		// A server may disconnect after LOGIN when it sees an early
+		// SELECT. The next dial is ordinary, without a pipeline.
+		retryOpen := firstAttempt && q.Op == "list" && q.Quick && errors.Is(err, errOpeningLost)
+		if (!reused && !retryOpen) || ctx.Err() != nil {
 			return mailFailure(err)
 		}
-		reused = false
+		reused, firstAttempt = false, false
 	}
 }
 

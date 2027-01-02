@@ -116,7 +116,11 @@ func TestHintPrioritizesTargetDuringReceipt(t *testing.T) {
 			t.Fatal("target delayed by neighbors")
 		}
 	}
-	m.drainWarm()
+	// The next ordinary hint must expose the completed body to the
+	// previewer while the previous hint is still collecting neighbors.
+	if r := m.hintFrom(q, m); r.Warning != "busy" {
+		t.Fatal("overlapping hint was not deferred")
+	}
 	if b := m.cache.find(65); b == nil || b.seen || b.claim != nil || m.cache.find(62) != nil || m.seenWait(62) == nil {
 		t.Fatal("target not available or pending receipt superseded")
 	}

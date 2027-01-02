@@ -108,6 +108,8 @@ func (r *fileReaders) readRanges(ctx context.Context, w io.Writer, start int64, 
 			if r.retried || (p.n == 0 && p.err != errFileReaderLost) || p.n >= p.size || ctx.Err() != nil || r.connect == nil {
 				return p.err
 			}
+			// Keep the only resume dial sequential, even on servers that
+			// close the connection on a pipelined EXAMINE.
 			r.retried = true
 			m, err := r.openReader(ctx, r.original)
 			if err != nil {
@@ -146,7 +148,7 @@ func (r *fileReaders) expand(ctx context.Context, w io.Writer, offset *int64, bl
 	dial, cancel := context.WithTimeout(ctx, 7*time.Second)
 	next := make(chan *mailbox, 1)
 	go func() {
-		m, _ := r.openReader(dial, r.original)
+		m, _ := r.openReader(readerContext(dial, r.folder), r.original)
 		next <- m
 	}()
 	width := int64(len(r.boxes))

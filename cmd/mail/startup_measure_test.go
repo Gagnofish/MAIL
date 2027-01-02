@@ -369,5 +369,5 @@ func timingConnect(ctx context.Context, _ credential) (inbox, error) {
 			queue <- response{at: deadline, data: out.String(), cut: cut}
 		}
 	}()
-	return login(client, "local", dummy)
+	return loginFor(ctx, client, "local", dummy)
 }

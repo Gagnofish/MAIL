@@ -2,6 +2,55 @@
 
 [MAIL](../README.md) starts a new iCloud connection when you open an Edge favorite. It does not keep an on-disk mailbox cache. A cold start still includes connection setup, authentication, mailbox selection and the first message list.
 
+## Opening the inbox and switching messages in 1.16.6
+
+When you open an Edge favorite, MAIL can send the IMAP sign-in and inbox selection commands in the same round trip. It waits for the server to confirm both commands before requesting any headers. If the server rejects the early selection, MAIL repeats that selection after sign-in. If the connection drops during selection after a successful login, the first inbox request can reconnect once in the usual order. Account setup and resuming an interrupted download use the usual order throughout.
+
+The inbox can show the first rows while the server reports which folder operations it supports. MAIL prepares each preview as its text arrives. On slow connections, a message already in memory no longer takes up the transfer allowance for nearby messages. A click can use an existing reader as soon as it becomes available. An uncached page can load on the main connection while a separate reader finishes previews from the same mailbox. Previewing a message leaves it unread. Opening it marks it as read.
+
+### Results
+
+These are medians in milliseconds from alternating runs of each version using Chromium on Linux and a local IMAP simulator. The clock for a new inbox starts when the native host receives the open request and stops at the first visible rows. Message timings start at the click and stop when the text is visible. Neither test includes Windows startup or launching the Edge extension. The tests used synthetic mail and no real iCloud account.
+
+| Action | Trials per version | 1.16.5 | 1.16.6 |
+| --- | ---: | ---: | ---: |
+| Show the inbox at 120 ms round trip | 7 | 784 | 750 |
+| Show the inbox at 280 ms round trip | 7 | 1,517 | 1,203 |
+| Open the newest message immediately at 120 ms | 7 | 123 | 115 |
+| Open the newest message immediately at 280 ms | 7 | 316 | 334 |
+| Open the second 56 KiB message at 28 KiB/s per connection | 5 | 2,647 | 2,533 |
+| Switch to a nearby message after 360 ms | 5 | 41 | 35 |
+| Return to the first message from memory | 5 | 31 | 28 |
+| Go to the next page immediately | 5 | 322 | 211 |
+| Open the first message there | 5 | 142 | 150 |
+| Return to the previous page | 5 | 54 | 44 |
+
+The clearest result was a faster inbox on a high-latency connection. A shorter wait for the list can leave more of the first message in flight when you click. In this run, the click on the newest message at 280 ms and the first click on page two took slightly longer. Browser scheduling also affects the measurements. A separate run under load had slower results for the 120 ms inbox and immediate paging, so those gains are less certain.
+
+The [page overlap test](../cmd/mail/page_overlap_test.go) keeps an unrelated preview blocked until navigation finishes. The [sign-in tests](../cmd/mail/inbox_test.go) check ordering, slow replies, rejected commands and disconnections. These checks do not rely on small differences in browser times.
+
+### Reproduce the comparisons
+
+Use the [local prerequisites](BUILD.md#local-checks) in a 1.16.6 checkout. Each version uses its own sign-in code with the same simulated connection and mail data.
+
+```bash
+set -e
+base=$(mktemp -d)
+mkdir "$base/old"
+git archive v1.16.5 | tar -x -C "$base/old"
+(cd "$base/old" && go test -c -tags measure -buildvcs=false -o "$base/before" ./cmd/mail)
+go test -c -tags measure -buildvcs=false -o "$base/after" ./cmd/mail
+(
+  export MAIL_CAPS=inline MAIL_FIRST=1 TRIALS=7
+  python3 -B tools/startup_test.py "$base/before" "$base/after"
+  MAIL_HIGH_LATENCY=1 python3 -B tools/startup_test.py "$base/before" "$base/after"
+  export TRIALS=5
+  MAIL_INBOX_KIB_S=28 MAIL_FIRST_UID=64 python3 -B tools/startup_test.py "$base/before" "$base/after"
+  python3 -B tools/reader_timing.py "$base/before" "$base/after"
+  MAIL_PAGE_WAIT=0 python3 -B tools/reader_timing.py "$base/before" "$base/after"
+)
+```
+
 ## Reading and downloading in 1.16.5
 
 ### What changed

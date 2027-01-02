@@ -174,6 +174,41 @@ def recipients(p, narrow):
     assert not p.evaluate("calls.some(q=>q.op==='send')")
 
 
+def folder_refresh(p):
+    # Hold the actual DOM nodes across an equivalent server directory, then
+    # change a role without changing the name or size of the directory.
+    p.evaluate("""async ()=>{
+      boxes.push({name:"Box 10",role:""},{name:"Box 2",role:""});
+      folder="Box 2";
+      await load();
+      window.chosen=document.querySelector('[data-name="Box 2"]');
+      chosen.focus();
+      window.edit=$("editFolder");
+      setUnread(folder,2);
+      boxes=boxes.map(f=>({...f})).reverse();
+      $("list").scrollTop=350;
+      await load(false,true);
+      listCommands({unseen:{"Box 2":5}});
+    }""")
+    assert p.evaluate("""()=>chosen===document.activeElement && chosen.isConnected &&
+      chosen===document.querySelector("#customFolders .mailbox") &&
+      chosen.matches('[aria-current="true"]') && edit===$("editFolder") &&
+      chosen.querySelector(".unseen").textContent==="5" && $("list").scrollTop===0""")
+    p.click('[data-name="Box 10"]')
+    p.wait_for_function("validity===7 && folder==='Box 10'")
+    assert p.evaluate("""()=>chosen.isConnected && !chosen.hasAttribute("aria-current") &&
+      !edit.isConnected && $("editFolder").previousElementSibling.dataset.name==="Box 10" """)
+    p.evaluate("""async ()=>{
+      boxes.find(f=>f.name==="Box 10").role="junk";
+      await load();
+    }""")
+    assert p.evaluate("""()=>!$("editFolder") &&
+      document.querySelector('#folders [aria-current="true"]').dataset.name==="Box 10" """)
+    p.evaluate("clearMail()")
+    assert p.evaluate("""()=>document.querySelectorAll(".mailbox").length===1 &&
+      !document.querySelector(".unseen") && !chosen.isConnected""")
+
+
 def check(browser):
     for width, theme in ((1450, "light"), (390, "dark")):
         p = browser.new_page(viewport={"width": width, "height": 850}, color_scheme=theme)
@@ -185,6 +220,8 @@ def check(browser):
             controls(p, width < 800)
             previews(p)
             recipients(p, width < 800)
+            if width > 800:
+                folder_refresh(p)
             assert not errors, errors
             print(f"{width}px {theme} mailbox, status icons, recipient details and reply privacy passed")
         finally:
