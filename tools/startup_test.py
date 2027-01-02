@@ -66,7 +66,11 @@ def trial(browser, binary, caps):
         # Version 1.11 displays all 30 in one DOM change.
         full = first + max(0, p.evaluate("window.fullPageAt")-first_stamp)/1000
         if os.getenv("MAIL_MIME") == "1":
-            wait("document.querySelectorAll('.message .paperclip').length===19")
+            # The combined scenario has both the 19 attachment messages in
+            # the older rows and the newest message with an additional PDF.
+            expected_clips = 19 + int(os.getenv("MAIL_FILE")=="1")
+            wait(f"document.querySelectorAll('.message .paperclip').length==={expected_clips}")
+            assert p.locator('[data-uid="65"] .paperclip').count() == int(os.getenv("MAIL_FILE")=="1")
         if os.getenv("MAIL_FIRST") == "1":
             if first_uid == 65 and os.getenv("MAIL_MEDIUM") == "1":
                 assert p.evaluate("active.body==='Message '+'z'.repeat(128*1024)")
